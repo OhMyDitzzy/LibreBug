@@ -32,6 +32,15 @@ internal object NativeBridge {
 
     fun usbVersion(): String = nativeUsbVersion()
 
+    fun openSession(fd: Int, number: Int, alternate: Int, input: Int, output: Int,
+                    protocol: Int, generation: Long): Long =
+        nativeOpenSession(fd, number, alternate, input, output, protocol, generation)
+
+    fun closeSession(id: Long, generation: Long): Int = nativeCloseSession(id, generation)
+
+    private external fun nativeOpenSession(fd: Int, number: Int, alternate: Int, input: Int,
+                                          output: Int, protocol: Int, generation: Long): Long
+    private external fun nativeCloseSession(id: Long, generation: Long): Int
     private external fun nativeCheckRuntime(): Int
     private external fun nativeUsbVersion(): String
 }

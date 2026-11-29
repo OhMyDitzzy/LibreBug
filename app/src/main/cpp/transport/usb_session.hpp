@@ -1,0 +1,92 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "core/unique_fd.hpp"
+#include <cstdint>
+#include <memory>
+#include <mutex>
+
+struct libusb_config_descriptor;
+
+namespace librebug {
+
+struct UsbInterfaceSpec {
+    int number;
+    int alternate;
+    int endpointIn;
+    int endpointOut;
+    int protocol;
+    bool valid() const noexcept;
+};
+
+int validateUsbInterface(const libusb_config_descriptor& config, const UsbInterfaceSpec& spec) noexcept;
+
+// The backend seam lets lifetime tests inject failures without touching real USB devices.
+class UsbBackend {
+public:
+    virtual ~UsbBackend() = default;
+    virtual int initialize(void** context) noexcept = 0;
+    virtual int wrap(void* context, int fd, void** handle) noexcept = 0;
+    virtual int validate(void* handle, const UsbInterfaceSpec& spec) noexcept = 0;
+    virtual int claim(void* handle, int number) noexcept = 0;
+    virtual int setAlternate(void* handle, int number, int alternate) noexcept = 0;
+    virtual void release(void* handle, int number) noexcept = 0;
+    virtual void close(void* handle) noexcept = 0;
+    virtual void exit(void* context) noexcept = 0;
+};
+
+UsbBackend& systemUsbBackend() noexcept;
+
+class UsbSession final {
+public:
+    explicit UsbSession(UsbBackend& backend) noexcept : backend_(backend) {}
+    ~UsbSession();
+    UsbSession(const UsbSession&) = delete;
+    UsbSession& operator=(const UsbSession&) = delete;
+    int open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept;
+private:
+    UsbBackend& backend_;
+    UniqueFd fd_;
+    void* context_ = nullptr;
+    void* handle_ = nullptr;
+    int interface_ = -1;
+    bool claimed_ = false;
+};
+
+class UsbSessionRegistry final {
+public:
+    explicit UsbSessionRegistry(UsbBackend& backend) noexcept : backend_(backend) {}
+    std::int64_t open(int borrowedFd, const UsbInterfaceSpec& spec, std::int64_t generation);
+    int close(std::int64_t id, std::int64_t generation) noexcept;
+private:
+    UsbBackend& backend_;
+    std::mutex mutex_;
+    bool changing_ = false;
+    std::int64_t nextId_ = 1;
+    std::int64_t id_ = 0;
+    std::int64_t generation_ = 0;
+    std::unique_ptr<UsbSession> session_;
+};
+
+UsbSessionRegistry& usbSessions();
+
+}

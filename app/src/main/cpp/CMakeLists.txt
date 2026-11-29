@@ -39,7 +39,7 @@ option(LIBREBUG_BUILD_TESTS "Build native runtime tests" OFF)
 add_compile_definitions(_FILE_OFFSET_BITS=64)
 add_subdirectory(third_party)
 
-add_library(librebug_core STATIC core/native_runtime.cpp)
+add_library(librebug_core STATIC core/native_runtime.cpp transport/usb_session.cpp)
 target_include_directories(librebug_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(librebug_core PUBLIC librebug_usb)
 target_compile_options(librebug_core PRIVATE -Wall -Wextra -Wpedantic -Werror)

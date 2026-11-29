@@ -1,47 +1,152 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
 package com.ditzzy.librebug
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.ui.theme.LibreBugTheme
+import com.ditzzy.librebug.usb.UsbCandidate
+import com.ditzzy.librebug.usb.UsbHostController
+import com.ditzzy.librebug.usb.UsbPhase
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val controller by lazy { UsbHostController.get(this) }
+    private var pendingCandidateKey: String? = null
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        controller.state.value.devices.firstOrNull { it.key == pendingCandidateKey }?.let(controller::connect)
+        pendingCandidateKey = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingCandidateKey = savedInstanceState?.getString("notificationCandidate")
         enableEdgeToEdge()
         setContent {
             LibreBugTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
+                Surface(Modifier.fillMaxSize()) {
+                    UsbDevicesScreen(controller) { candidate ->
+                        if (pendingCandidateKey != null) return@UsbDevicesScreen
+                        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this,
+                                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            pendingCandidateKey = candidate.key
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else controller.connect(candidate)
+                    }
                 }
             }
         }
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("notificationCandidate", pendingCandidateKey)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        controller.refresh()
+    }
 }
 
 @Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    LibreBugTheme {
-        Greeting("Android")
+private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandidate) -> Unit) {
+    val state by controller.state.collectAsState()
+    Scaffold { padding ->
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item {
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
+                Text(stringResource(R.string.usb_screen_title), style = MaterialTheme.typography.titleMedium)
+            }
+            item {
+                Text(stringResource(when (state.phase) {
+                    UsbPhase.IDLE -> R.string.usb_choose_device
+                    UsbPhase.PERMISSION -> R.string.usb_waiting_permission
+                    UsbPhase.OPENING -> R.string.usb_opening
+                    UsbPhase.CONNECTED -> R.string.usb_connection_open
+                    UsbPhase.CLOSING -> R.string.usb_closing
+                    UsbPhase.ERROR -> R.string.usb_connection_failed
+                }), style = MaterialTheme.typography.titleMedium)
+                state.message?.let { Text(it) }
+                state.selected?.let { Text("${it.label} · ${it.spec.protocol.label}") }
+                if (state.phase in listOf(UsbPhase.PERMISSION, UsbPhase.OPENING, UsbPhase.CLOSING)) {
+                    CircularProgressIndicator(Modifier.padding(top = 12.dp))
+                }
+                if (state.phase == UsbPhase.CONNECTED) Text(stringResource(R.string.usb_transport_only))
+                if (state.busy && state.phase != UsbPhase.CLOSING) {
+                    OutlinedButton(onClick = { controller.disconnect() }) {
+                        Text(stringResource(if (state.phase == UsbPhase.CONNECTED)
+                            R.string.usb_disconnect else R.string.usb_cancel))
+                    }
+                }
+            }
+            if (!state.hostSupported) {
+                item { Text(stringResource(R.string.usb_host_unavailable)) }
+            } else if (state.devices.isEmpty()) {
+                item { Text(stringResource(R.string.usb_no_devices)) }
+            }
+            items(state.devices, key = { it.key }) { candidate ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(candidate.label, style = MaterialTheme.typography.titleMedium)
+                        Text(candidate.spec.protocol.label)
+                        Text(String.format(Locale.ROOT, "%04X:%04X · Interface %d · Alt %d",
+                            candidate.vendorId, candidate.productId, candidate.spec.number, candidate.spec.alternate))
+                        Button(onClick = { connect(candidate) }, enabled = state.canConnect) {
+                            Text(stringResource(R.string.usb_connect))
+                        }
+                    }
+                }
+            }
+            item { OutlinedButton(onClick = controller::refresh) { Text(stringResource(R.string.usb_refresh)) } }
+        }
     }
 }

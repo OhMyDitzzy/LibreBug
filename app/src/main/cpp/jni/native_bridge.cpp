@@ -19,10 +19,30 @@
  */
 
 #include "core/native_runtime.hpp"
+#include "transport/usb_session.hpp"
+
+#include <libusb.h>
+#include <new>
 
 #include <jni.h>
 
 namespace {
+
+jlong openSession(JNIEnv*, jobject, jint fd, jint number, jint alternate,
+                  jint input, jint output, jint protocol, jlong generation) noexcept {
+    try {
+        return librebug::usbSessions().open(fd, {number, alternate, input, output, protocol}, generation);
+    } catch (const std::bad_alloc&) {
+        return LIBUSB_ERROR_NO_MEM;
+    } catch (...) {
+        return LIBUSB_ERROR_OTHER;
+    }
+}
+
+jint closeSession(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
+    try { return librebug::usbSessions().close(id, generation); }
+    catch (...) { return LIBUSB_ERROR_OTHER; }
+}
 
 jint checkRuntime(JNIEnv*, jobject) noexcept {
     return librebug::checkUsbRuntime();
@@ -46,10 +66,12 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     }
     const JNINativeMethod methods[] = {
+        {"nativeOpenSession", "(IIIIIIJ)J", reinterpret_cast<void*>(openSession)},
+        {"nativeCloseSession", "(JJ)I", reinterpret_cast<void*>(closeSession)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},
         {"nativeUsbVersion", "()Ljava/lang/String;", reinterpret_cast<void*>(usbVersion)},
     };
-    const jint result = env->RegisterNatives(bridge, methods, 2);
+    const jint result = env->RegisterNatives(bridge, methods, 4);
     env->DeleteLocalRef(bridge);
     return result == JNI_OK ? JNI_VERSION_1_6 : JNI_ERR;
 }

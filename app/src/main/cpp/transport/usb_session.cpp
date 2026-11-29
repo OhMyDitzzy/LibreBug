@@ -1,0 +1,173 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "transport/usb_session.hpp"
+
+#include <libusb.h>
+#include <limits>
+
+namespace librebug {
+
+bool UsbInterfaceSpec::valid() const noexcept {
+    return number >= 0 && number <= 255 && alternate >= 0 && alternate <= 255 &&
+        (protocol == 1 || protocol == 3) && endpointIn >= 0x81 && endpointIn <= 0x8f &&
+        endpointOut >= 1 && endpointOut <= 15;
+}
+
+int validateUsbInterface(const libusb_config_descriptor& config, const UsbInterfaceSpec& spec) noexcept {
+    if (!spec.valid()) { return LIBUSB_ERROR_INVALID_PARAM; }
+    for (int i = 0; i < config.bNumInterfaces; ++i) {
+        const auto& interface = config.interface[i];
+        for (int a = 0; a < interface.num_altsetting; ++a) {
+            const auto& alt = interface.altsetting[a];
+            if (alt.bInterfaceNumber != spec.number || alt.bAlternateSetting != spec.alternate ||
+                alt.bInterfaceClass != 0xff || alt.bInterfaceSubClass != 0x42 ||
+                alt.bInterfaceProtocol != spec.protocol) { continue; }
+            int input = 0, output = 0;
+            bool matchesIn = false, matchesOut = false;
+            for (int e = 0; e < alt.bNumEndpoints; ++e) {
+                const auto& endpoint = alt.endpoint[e];
+                if ((endpoint.bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) != LIBUSB_TRANSFER_TYPE_BULK) {
+                    continue;
+                }
+                if (endpoint.bEndpointAddress & LIBUSB_ENDPOINT_IN) { ++input; }
+                else { ++output; }
+                matchesIn |= endpoint.bEndpointAddress == spec.endpointIn && endpoint.wMaxPacketSize > 0;
+                matchesOut |= endpoint.bEndpointAddress == spec.endpointOut && endpoint.wMaxPacketSize > 0;
+            }
+            return input == 1 && output == 1 && matchesIn && matchesOut
+                ? LIBUSB_SUCCESS : LIBUSB_ERROR_INVALID_PARAM;
+        }
+    }
+    return LIBUSB_ERROR_NOT_FOUND;
+}
+
+namespace {
+
+class LibusbBackend final : public UsbBackend {
+public:
+    int initialize(void** context) noexcept override {
+        libusb_context* value = nullptr;
+        const libusb_init_option options[] = {{LIBUSB_OPTION_NO_DEVICE_DISCOVERY, {0}}};
+        const int result = libusb_init_context(&value, options, 1);
+        *context = value;
+        return result;
+    }
+    int wrap(void* context, int fd, void** handle) noexcept override {
+        libusb_device_handle* value = nullptr;
+        const int result = libusb_wrap_sys_device(static_cast<libusb_context*>(context), fd, &value);
+        *handle = value;
+        return result;
+    }
+    int validate(void* handle, const UsbInterfaceSpec& spec) noexcept override {
+        libusb_config_descriptor* config = nullptr;
+        const int result = libusb_get_active_config_descriptor(
+            libusb_get_device(static_cast<libusb_device_handle*>(handle)), &config);
+        if (result != LIBUSB_SUCCESS) { return result; }
+        std::unique_ptr<libusb_config_descriptor, decltype(&libusb_free_config_descriptor)>
+            owned(config, libusb_free_config_descriptor);
+        return validateUsbInterface(*config, spec);
+    }
+    int claim(void* handle, int number) noexcept override {
+        return libusb_claim_interface(static_cast<libusb_device_handle*>(handle), number);
+    }
+    int setAlternate(void* handle, int number, int alternate) noexcept override {
+        return libusb_set_interface_alt_setting(static_cast<libusb_device_handle*>(handle), number, alternate);
+    }
+    void release(void* handle, int number) noexcept override {
+        libusb_release_interface(static_cast<libusb_device_handle*>(handle), number);
+    }
+    void close(void* handle) noexcept override { libusb_close(static_cast<libusb_device_handle*>(handle)); }
+    void exit(void* context) noexcept override { libusb_exit(static_cast<libusb_context*>(context)); }
+};
+
+}
+
+UsbBackend& systemUsbBackend() noexcept {
+    static LibusbBackend backend;
+    return backend;
+}
+
+UsbSession::~UsbSession() {
+    if (claimed_) { backend_.release(handle_, interface_); }
+    if (handle_ != nullptr) { backend_.close(handle_); }
+    fd_.reset();
+    if (context_ != nullptr) { backend_.exit(context_); }
+}
+
+int UsbSession::open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept {
+    if (!spec.valid() || borrowedFd < 0 || fd_.get() >= 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+    fd_ = UniqueFd::duplicate(borrowedFd);
+    if (fd_.get() < 0) { return LIBUSB_ERROR_IO; }
+    int result = backend_.initialize(&context_);
+    if (result != LIBUSB_SUCCESS) { return result; }
+    result = backend_.wrap(context_, fd_.get(), &handle_);
+    if (result != LIBUSB_SUCCESS) { return result; }
+    result = backend_.validate(handle_, spec);
+    if (result != LIBUSB_SUCCESS) { return result; }
+    result = backend_.claim(handle_, spec.number);
+    if (result != LIBUSB_SUCCESS) { return result; }
+    interface_ = spec.number;
+    claimed_ = true;
+    // Selecting even alternate zero avoids inheriting an earlier client's alternate setting.
+    return backend_.setAlternate(handle_, spec.number, spec.alternate);
+}
+
+std::int64_t UsbSessionRegistry::open(int fd, const UsbInterfaceSpec& spec, std::int64_t generation) {
+    if (!spec.valid() || fd < 0 || generation <= 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+    auto session = std::make_unique<UsbSession>(backend_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (changing_ || session_) { return LIBUSB_ERROR_BUSY; }
+        if (nextId_ == std::numeric_limits<std::int64_t>::max()) { return LIBUSB_ERROR_OVERFLOW; }
+        changing_ = true;
+    }
+    const int result = session->open(fd, spec);
+    if (result != LIBUSB_SUCCESS) { session.reset(); }
+    std::lock_guard<std::mutex> lock(mutex_);
+    changing_ = false;
+    if (result != LIBUSB_SUCCESS) { return result; }
+    id_ = nextId_++;
+    generation_ = generation;
+    session_ = std::move(session);
+    return id_;
+}
+
+int UsbSessionRegistry::close(std::int64_t id, std::int64_t generation) noexcept {
+    std::unique_ptr<UsbSession> removed;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+        removed = std::move(session_);
+        changing_ = true;
+    }
+    // Driver cleanup may block, so registry readers must not hold its mutex while closing.
+    removed.reset();
+    std::lock_guard<std::mutex> lock(mutex_);
+    changing_ = false;
+    return LIBUSB_SUCCESS;
+}
+
+UsbSessionRegistry& usbSessions() {
+    static UsbSessionRegistry registry(systemUsbBackend());
+    return registry;
+}
+
+}

@@ -20,6 +20,10 @@
 
 package com.ditzzy.librebug.nativebridge
 
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -28,5 +32,20 @@ class NativeBridgeTest {
     fun loadsPackagedLibraryAndInitializesWithoutUsbPermission() {
         repeat(100) { NativeBridge.checkRuntime() }
         assertEquals("1.0.30", NativeBridge.usbVersion())
+    }
+
+    @Test
+    fun rejectsInvalidSessionsAndKeepsBorrowedDescriptorsOpen() {
+        assertEquals(-2L, NativeBridge.openSession(-1, 7, 2, 0x83, 4, 1, 1))
+        assertEquals(-5, NativeBridge.closeSession(Long.MAX_VALUE, 1))
+        val pipe = ParcelFileDescriptor.createPipe()
+        try {
+            repeat(100) {
+                assertTrue(NativeBridge.openSession(pipe[0].fd, 7, 2, 0x83, 4, 1, 1) < 0)
+                assertTrue(Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_GETFD, 0) >= 0)
+            }
+        } finally {
+            pipe.forEach { it.close() }
+        }
     }
 }
