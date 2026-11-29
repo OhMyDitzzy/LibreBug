@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "name": "libusb",
+      "version": "1.0.30",
+      "repository": "https://github.com/libusb/libusb",
+      "revision": "87a55632db62c9bdc58cd31d3ccfa673f1bb017f",
+      "archive_url": "https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2",
+      "archive_sha256": "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf",
+      "license": "LGPL-2.1-or-later",
+      "integration": "vendored_android_subset",
+      "patches": [],
+      "files": {
+        "COPYING": "5df07007198989c622f5d41de8d703e7bef3d0e79d62e24332ee739a452af62a",
+        "AUTHORS": "27fd82b016838197d5276ba98d2187ed5a1ad0e171767322f356f0a9f6395941",
+        "android/config.h": "3ecaf0bf1970b4ff2e67e60cb604529666800785038f3630d102fff927d9ca46",
+        "libusb/core.c": "33db091fdf75b690f9c5daf65ca8e3124978e897c2824d97fbc97567afea1d7b",
+        "libusb/descriptor.c": "4e80077f28a033ba07befceac0347a64ea0e23c34c93b96cfaf8b188d69e401d",
+        "libusb/hotplug.c": "7cf1e723dbae5427dd93fe8419d8efa3f3502d6def30a763b8c210e9780529fb",
+        "libusb/io.c": "c83a9e14b9ff8b9566e42d23d1e90c919e223fd1e04721c5ca1a3aff13239a3d",
+        "libusb/strerror.c": "17ee9b6cf5b07b39adce9806339799a5085fde8c5f17ed86af324b856ca7d1ec",
+        "libusb/sync.c": "3bf6e788084956a3226933580f2cb2957c2de9e0a2ebeeec1a26e6c7529bfa68",
+        "libusb/libusb.h": "a61260ab145b051b86df2b0575956f01810190abe2c7df6aca831c33bdc8082c",
+        "libusb/libusbi.h": "cc234f9532988e492459b877cfd2e5e90704555a2a0a5310ee4add39627c7ed9",
+        "libusb/version.h": "8ef05de838404213f63f3a27a073aee0e2bc072dc4415734772e756d34def7f8",
+        "libusb/version_nano.h": "243da8ad18f946e4ee896b296ac56834bf6b50c6211af1b62603483b60f58d50",
+        "libusb/os/linux_usbfs.c": "ac4401cec575cc2f12b71377cced5e5943e72366eedeffbe42e951134b26bd54",
+        "libusb/os/linux_usbfs.h": "a5deb9f3d62c1ec8fdeb9fa95717cb9d0717fdf1758aa2dad629e82906a3738e",
+        "libusb/os/linux_netlink.c": "6ad9b928501ad36dd9fffdbe713a9cdd9d4533b8324190bd060001528d8374f0",
+        "libusb/os/events_posix.c": "aabddcc6ca86faba726ca87862eef9fc5d3b3168faef99c5be22827ac5b66ec0",
+        "libusb/os/events_posix.h": "f93e407eddc235375aace26fd17065e297cd963e60602002a6c100214a300b1b",
+        "libusb/os/threads_posix.c": "779daa724575cd82c607563c9fe396b53d6f20c6a512444661e29ac30b82210a",
+        "libusb/os/threads_posix.h": "a85fbf402195885a8b0484b881b27ad56e22059655e86cf101d67b40fe1ff261"
+      }
+    },
+    {
+      "name": "libsparse",
+      "repository": "https://android.googlesource.com/platform/system/core",
+      "revision": "68be0c2c0006a0740d0b1809abe4717308f90d15",
+      "subdirectory": "libsparse",
+      "tree_id": "aca229d06ba5986db7c7936432136dea8d9e561b",
+      "license": "Apache-2.0",
+      "integration": "pinned_for_sparse_phase_not_linked",
+      "reference_file": "libsparse/sparse.cpp",
+      "reference_sha256": "eb2ab4dc5e9014d1af37b0e2662610ffc4c178d7ce0f8db03c645d4711486a26",
+      "patches": []
+    },
+    {
+      "name": "BoringSSL",
+      "repository": "https://boringssl.googlesource.com/boringssl",
+      "revision": "52bb3988e3475e37664b0dd5395af49a55d343a2",
+      "tag": "0.20251002.0",
+      "license": "Apache-2.0 AND other-per-file",
+      "integration": "pinned_for_adb_crypto_phase_not_linked",
+      "license_sha256": "827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f",
+      "patches": []
+    }
+  ]
+}
