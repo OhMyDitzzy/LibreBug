@@ -67,6 +67,19 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Install pinned CMake
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/cmake-4.5.1-linux-x86_64.tar.gz"
+          curl --fail --location --silent --show-error \
+            https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.tar.gz \
+            --output "$archive"
+          echo "83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          cmake_bin="$RUNNER_TEMP/cmake-4.5.1-linux-x86_64/bin"
+          echo "$cmake_bin" >> "$GITHUB_PATH"
+          "$cmake_bin/cmake" --version
+
       - name: Build debug APK
         run: ./gradlew --no-daemon --max-workers=2 --console=plain :app:assembleDebug
 
