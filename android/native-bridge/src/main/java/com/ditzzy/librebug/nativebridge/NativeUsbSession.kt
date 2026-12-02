@@ -26,4 +26,15 @@ object NativeUsbSession {
         NativeBridge.openSession(fd, number, alternate, input, output, protocol, generation)
 
     fun closeSession(id: Long, generation: Long): Int = NativeBridge.closeSession(id, generation)
+
+    fun generateAdbIdentityPkcs8(): ByteArray = NativeBridge.generateAdbIdentityPkcs8()
+
+    fun startAdbHandshake(id: Long, generation: Long, pkcs8: ByteArray): Int =
+        NativeBridge.startAdbHandshake(id, generation, pkcs8)
+
+    fun cancelAdbHandshake(id: Long, generation: Long): Int =
+        NativeBridge.cancelAdbHandshake(id, generation)
+
+    fun adbHandshakeStatus(id: Long, generation: Long): Int =
+        NativeBridge.adbHandshakeStatus(id, generation)
 }

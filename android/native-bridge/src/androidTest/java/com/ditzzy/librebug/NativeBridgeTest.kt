@@ -25,7 +25,9 @@ import android.system.Os
 import android.system.OsConstants
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
+import java.util.Arrays
 
 class NativeBridgeTest {
     @Test
@@ -46,6 +48,17 @@ class NativeBridgeTest {
             }
         } finally {
             pipe.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun generatesPkcs8IdentityAndRejectsStaleHandshakeGeneration() {
+        val identity = NativeBridge.generateAdbIdentityPkcs8()
+        try {
+            assertFalse(identity.isEmpty())
+            assertEquals(-5, NativeBridge.startAdbHandshake(Long.MAX_VALUE, 1, identity))
+        } finally {
+            Arrays.fill(identity, 0)
         }
     }
 }

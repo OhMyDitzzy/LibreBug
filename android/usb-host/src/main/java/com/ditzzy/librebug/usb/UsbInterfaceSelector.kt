@@ -54,6 +54,7 @@ data class UsbCandidate(
 }
 
 enum class UsbPhase { IDLE, PERMISSION, OPENING, CONNECTED, CLOSING, ERROR }
+enum class AdbHandshakePhase { NOT_STARTED, HANDSHAKING, AWAITING_AUTHORIZATION, READY, FAILED, CANCELLED }
 data class UsbUiState(
     val devices: List<UsbCandidate> = emptyList(),
     val selected: UsbCandidate? = null,
@@ -61,6 +62,7 @@ data class UsbUiState(
     val message: String? = null,
     val hostSupported: Boolean = true,
     val serviceActive: Boolean = false,
+    val adbHandshakePhase: AdbHandshakePhase = AdbHandshakePhase.NOT_STARTED,
 ) {
     val busy: Boolean get() = phase !in listOf(UsbPhase.IDLE, UsbPhase.ERROR)
     val canConnect: Boolean get() = !busy && !serviceActive

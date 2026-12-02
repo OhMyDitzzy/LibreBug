@@ -107,6 +107,20 @@ class UsbSessionLifecycleTest {
         assertEquals(UsbPhase.IDLE, replacementObserver.value.phase)
     }
 
+    @Test fun adbHandshakeStateTracksAuthorizationAndIgnoresStaleGeneration() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.AWAITING_AUTHORIZATION)
+        assertEquals(AdbHandshakePhase.AWAITING_AUTHORIZATION,
+            lifecycle.state.value.adbHandshakePhase)
+        lifecycle.disconnect(null)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        assertEquals(AdbHandshakePhase.AWAITING_AUTHORIZATION,
+            lifecycle.state.value.adbHandshakePhase)
+    }
+
     @Test fun unexpectedServiceStopIsAnErrorAndNeverReconnectsAutomatically() {
         val lifecycle = lifecycle()
         val request = lifecycle.begin(candidate)!!

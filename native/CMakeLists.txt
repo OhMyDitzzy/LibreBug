@@ -45,6 +45,7 @@ add_library(librebug_core STATIC
     protocol/adb_packet.cpp
     protocol/adb_rsa_identity.cpp
     protocol/adb_stream.cpp
+    transport/adb_handshake_worker.cpp
     transport/adb_usb_transport.cpp
     transport/usb_session.cpp)
 target_include_directories(librebug_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

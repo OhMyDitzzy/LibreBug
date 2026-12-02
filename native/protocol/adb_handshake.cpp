@@ -45,6 +45,12 @@ bool validCStringPayload(const std::vector<std::uint8_t>& payload) noexcept {
     return std::find(payload.begin(), payload.end() - 1, 0) == payload.end() - 1;
 }
 
+bool validDeviceBanner(const std::vector<std::uint8_t>& payload) noexcept {
+    constexpr std::array<std::uint8_t, 8> prefix{'d', 'e', 'v', 'i', 'c', 'e', ':', ':'};
+    return validCStringPayload(payload) && payload.size() > prefix.size() &&
+        std::equal(prefix.begin(), prefix.end(), payload.begin());
+}
+
 }
 
 AdbHandshakeError AdbHandshake::fail(AdbHandshakeError error) noexcept {
@@ -94,7 +100,7 @@ AdbHandshakeError AdbHandshake::receive(const AdbPacket& packet,
 
     if (packet.header.command == AdbCommand::Connect) {
         if (packet.header.arg0 < kAdbMinimumProtocolVersion || packet.header.arg1 == 0 ||
-            !validCStringPayload(packet.payload)) {
+            !validDeviceBanner(packet.payload)) {
             return fail(AdbHandshakeError::UnsupportedPeer);
         }
         negotiatedVersion_ = std::min(packet.header.arg0, kAdbProtocolVersion);

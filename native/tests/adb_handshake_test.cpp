@@ -159,6 +159,14 @@ void testPeerVersionAndBannerValidation() {
     CHECK(second.receive(malformedBanner, &outbound) == AdbHandshakeError::UnsupportedPeer);
     CHECK(second.state() == AdbHandshakeState::Failed);
 
+    TestIdentity thirdIdentity;
+    AdbHandshake third(thirdIdentity);
+    CHECK(third.start(&outbound) == AdbHandshakeError::None);
+    auto wrongBanner = peerConnect();
+    wrongBanner.payload[0] = 'h';
+    CHECK(third.receive(wrongBanner, &outbound) == AdbHandshakeError::UnsupportedPeer);
+    CHECK(third.state() == AdbHandshakeState::Failed);
+
     TestIdentity legacyIdentity;
     AdbHandshake legacy(legacyIdentity);
     CHECK(legacy.start(&outbound) == AdbHandshakeError::None);

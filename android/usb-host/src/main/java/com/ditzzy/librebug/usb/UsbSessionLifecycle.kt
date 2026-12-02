@@ -40,7 +40,8 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         if (!state.value.canConnect || candidate !in state.value.devices) return null
         val request = UsbOpenRequest(++generation, candidate)
         pending = request
-        mutableState.value = state.value.copy(selected = candidate, phase = UsbPhase.PERMISSION, message = null)
+        mutableState.value = state.value.copy(selected = candidate, phase = UsbPhase.PERMISSION,
+            message = null, adbHandshakePhase = AdbHandshakePhase.NOT_STARTED)
         return request
     }
 
@@ -71,6 +72,13 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     fun opened(token: Long) {
         if (isCurrent(token) && state.value.phase == UsbPhase.OPENING) {
             mutableState.value = state.value.copy(phase = UsbPhase.CONNECTED)
+        }
+    }
+
+    fun adbHandshake(token: Long, phase: AdbHandshakePhase) {
+        if (isCurrent(token) && state.value.phase == UsbPhase.CONNECTED &&
+            state.value.selected?.spec?.protocol == UsbProtocol.ADB) {
+            mutableState.value = state.value.copy(adbHandshakePhase = phase)
         }
     }
 

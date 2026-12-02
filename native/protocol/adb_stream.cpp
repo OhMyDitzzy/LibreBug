@@ -27,8 +27,6 @@
 namespace librebug {
 namespace {
 
-constexpr auto kAdbPacketDeadline = std::chrono::seconds(30);
-
 AdbStreamError mapIoStatus(AdbIoStatus status) noexcept {
     switch (status) {
         case AdbIoStatus::Ok:
@@ -104,14 +102,15 @@ AdbStreamError mapPacketError(AdbPacketError error) noexcept {
 }
 
 AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
-                             std::uint32_t maxPayload, AdbPacket* output) {
+                             std::uint32_t maxPayload, AdbPacket* output,
+                             std::chrono::milliseconds timeout) {
     if (output == nullptr || maxPayload == 0 || maxPayload > kAdbMaxPayload) {
         return AdbStreamError::InvalidArgument;
     }
     output->header = AdbPacketHeader{};
     output->payload.clear();
 
-    transport.setDeadline(std::chrono::steady_clock::now() + kAdbPacketDeadline);
+    transport.setDeadline(std::chrono::steady_clock::now() + timeout);
     std::array<std::uint8_t, kAdbHeaderSize> encodedHeader{};
     const auto headerResult = readExact(transport, encodedHeader.data(), encodedHeader.size(), true);
     if (headerResult != AdbStreamError::None) {
@@ -147,7 +146,7 @@ AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
 }
 
 AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& packet,
-                              bool checksumEnabled) {
+                              bool checksumEnabled, std::chrono::milliseconds timeout) {
     try {
         std::vector<std::uint8_t> encoded;
         const auto packetError = encodeAdbPacket(packet, checksumEnabled, &encoded);
@@ -155,7 +154,7 @@ AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& pack
         if (mappedError != AdbStreamError::None) {
             return mappedError;
         }
-        transport.setDeadline(std::chrono::steady_clock::now() + kAdbPacketDeadline);
+        transport.setDeadline(std::chrono::steady_clock::now() + timeout);
         // USB ADB sends the header and payload as separate transfers. Keep the
         // same deadline across both and never send payload after a failed header.
         const auto headerResult = writeAll(transport, encoded.data(), kAdbHeaderSize);

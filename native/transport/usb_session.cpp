@@ -144,6 +144,11 @@ UsbBackend& systemUsbBackend() noexcept {
 }
 
 UsbSession::~UsbSession() {
+    if (adbHandshakeWorker_ != nullptr) {
+        adbHandshakeWorker_->cancel();
+        adbHandshakeWorker_->join();
+        adbHandshakeWorker_.reset();
+    }
     if (adbTransport_ != nullptr) { adbTransport_->close(); }
     adbTransport_.reset();
     if (claimed_) { backend_.release(handle_, interface_); }
@@ -154,6 +159,7 @@ UsbSession::~UsbSession() {
 
 int UsbSession::open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept {
     if (!spec.valid() || borrowedFd < 0 || fd_.get() >= 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+    protocol_ = spec.protocol;
     fd_ = UniqueFd::duplicate(borrowedFd);
     if (fd_.get() < 0) { return LIBUSB_ERROR_IO; }
     int result = backend_.initialize(&context_);
@@ -178,6 +184,29 @@ int UsbSession::open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept {
     adbTransport_ = backend_.createAdbTransport(context_, handle_, spec, packetSize);
     if (adbTransport_ == nullptr) { return LIBUSB_ERROR_NO_MEM; }
     return adbTransport_->start() ? LIBUSB_SUCCESS : LIBUSB_ERROR_OTHER;
+}
+
+int UsbSession::startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noexcept {
+    if (identity == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (protocol_ != 1 || adbTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    if (adbHandshakeWorker_ != nullptr) { return LIBUSB_ERROR_BUSY; }
+    try {
+        auto worker = std::make_unique<AdbHandshakeWorker>(*adbTransport_, std::move(identity));
+        if (!worker->start()) { return LIBUSB_ERROR_NO_MEM; }
+        adbHandshakeWorker_ = std::move(worker);
+        return LIBUSB_SUCCESS;
+    } catch (...) {
+        return LIBUSB_ERROR_NO_MEM;
+    }
+}
+
+void UsbSession::cancelAdbHandshake() noexcept {
+    if (adbHandshakeWorker_ != nullptr) { adbHandshakeWorker_->cancel(); }
+}
+
+AdbHandshakeWorkerSnapshot UsbSession::adbHandshakeSnapshot() const noexcept {
+    return adbHandshakeWorker_ == nullptr ? AdbHandshakeWorkerSnapshot{}
+                                          : adbHandshakeWorker_->snapshot();
 }
 
 std::int64_t UsbSessionRegistry::open(int fd, const UsbInterfaceSpec& spec, std::int64_t generation) {
@@ -213,6 +242,35 @@ int UsbSessionRegistry::close(std::int64_t id, std::int64_t generation) noexcept
     std::lock_guard<std::mutex> lock(mutex_);
     changing_ = false;
     return LIBUSB_SUCCESS;
+}
+
+int UsbSessionRegistry::startAdbHandshake(
+    std::int64_t id, std::int64_t generation,
+    std::unique_ptr<AdbHostIdentity> identity) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startAdbHandshake(std::move(identity));
+}
+
+int UsbSessionRegistry::cancelAdbHandshake(std::int64_t id,
+                                           std::int64_t generation) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    session_->cancelAdbHandshake();
+    return LIBUSB_SUCCESS;
+}
+
+AdbHandshakeWorkerSnapshot UsbSessionRegistry::adbHandshakeSnapshot(
+    std::int64_t id, std::int64_t generation) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_ || !session_ || id != id_ || generation != generation_) {
+        AdbHandshakeWorkerSnapshot invalid;
+        invalid.status = AdbHandshakeWorkerStatus::Failed;
+        return invalid;
+    }
+    return session_->adbHandshakeSnapshot();
 }
 
 UsbSessionRegistry& usbSessions() {

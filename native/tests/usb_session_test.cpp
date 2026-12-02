@@ -55,6 +55,103 @@ private:
     bool startOk_;
 };
 
+class TestIdentity final : public librebug::AdbHostIdentity {
+public:
+    librebug::AdbIdentityResult signToken(const std::uint8_t*, std::size_t,
+                                           std::vector<std::uint8_t>*) noexcept override {
+        return librebug::AdbIdentityResult::Failure;
+    }
+    bool publicKey(std::vector<std::uint8_t>*) noexcept override { return false; }
+};
+
+struct HandshakeSignal {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool readSubmitted = false;
+};
+
+class HandshakeBlockingBackend final : public librebug::AdbBulkTransferBackend {
+public:
+    HandshakeBlockingBackend(HandshakeSignal* signal, bool* closed) noexcept
+        : signal_(signal), closed_(closed) {}
+
+    bool start() noexcept override { return true; }
+
+    int submit(bool write, std::uint8_t*, std::size_t length, unsigned int,
+               Completion completion, void* context) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (pending_) { return LIBUSB_ERROR_BUSY; }
+        pending_ = true;
+        write_ = write;
+        length_ = length;
+        completion_ = completion;
+        context_ = context;
+        if (!write_) {
+            std::lock_guard<std::mutex> signalLock(signal_->mutex);
+            signal_->readSubmitted = true;
+            signal_->changed.notify_all();
+        }
+        changed_.notify_all();
+        return LIBUSB_SUCCESS;
+    }
+
+    int cancel() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancelled_ = true;
+        changed_.notify_all();
+        return LIBUSB_SUCCESS;
+    }
+
+    int poll(std::chrono::milliseconds timeout) noexcept override {
+        Completion completion = nullptr;
+        void* context = nullptr;
+        std::size_t length = 0;
+        librebug::AdbIoStatus status = librebug::AdbIoStatus::Ok;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (!(pending_ && write_)) {
+                changed_.wait_for(lock, timeout, [this] {
+                    return interrupted_ || (pending_ && write_) || (pending_ && cancelled_);
+                });
+            }
+            if (pending_ && (write_ || cancelled_)) {
+                completion = completion_;
+                context = context_;
+                length = write_ ? length_ : 0;
+                status = write_ ? librebug::AdbIoStatus::Ok : librebug::AdbIoStatus::Cancelled;
+                pending_ = false;
+                cancelled_ = false;
+                completion_ = nullptr;
+                context_ = nullptr;
+            }
+            interrupted_ = false;
+        }
+        if (completion != nullptr) { completion(context, status, length); }
+        return LIBUSB_SUCCESS;
+    }
+
+    void interrupt() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        interrupted_ = true;
+        changed_.notify_all();
+    }
+
+    void close() noexcept override { *closed_ = true; }
+
+private:
+    HandshakeSignal* signal_;
+    bool* closed_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    Completion completion_ = nullptr;
+    void* context_ = nullptr;
+    std::size_t length_ = 0;
+    bool pending_ = false;
+    bool write_ = false;
+    bool cancelled_ = false;
+    bool interrupted_ = false;
+};
+
 int fdCount() {
     DIR* dir = opendir("/proc/self/fd");
     CHECK(dir != nullptr);
@@ -122,8 +219,12 @@ public:
         if (failure_ == 7) { return {}; }
         transportCreated = true;
         transportClosed = false;
-        auto backend = std::unique_ptr<IdleTransferBackend>(
-            new (std::nothrow) IdleTransferBackend(&transportClosed, failure_ != 8));
+        std::unique_ptr<librebug::AdbBulkTransferBackend> backend;
+        if (blockHandshake) {
+            backend.reset(new (std::nothrow) HandshakeBlockingBackend(&handshakeSignal, &transportClosed));
+        } else {
+            backend.reset(new (std::nothrow) IdleTransferBackend(&transportClosed, failure_ != 8));
+        }
         if (backend == nullptr) { return {}; }
         auto* transport = new (std::nothrow) librebug::AdbUsbTransport(
             std::move(backend), value.endpointIn, value.endpointOut, maxPacketSize);
@@ -144,8 +245,10 @@ public:
     std::array<int, 10> calls{};
     std::size_t count = 0;
     bool blockRelease = false;
+    bool blockHandshake = false;
     bool transportCreated = false;
     bool transportClosed = false;
+    HandshakeSignal handshakeSignal;
     std::mutex gate;
     std::condition_variable changed;
     bool releasing = false;
@@ -306,6 +409,62 @@ void checkFastbootDoesNotCreateAdbTransport(int borrowed) {
     for (std::size_t i = 0; i < expected.size(); ++i) { CHECK(backend.calls[i] == expected[i]); }
 }
 
+void checkSessionHandshakeWorkerLifecycle(int borrowed) {
+    Backend backend;
+    backend.borrowed = borrowed;
+    librebug::UsbSessionRegistry registry(backend);
+    const auto id = registry.open(borrowed, spec, 1);
+    CHECK(id > 0);
+    CHECK(registry.startAdbHandshake(id, 1, nullptr) == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_SUCCESS);
+    CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_ERROR_BUSY);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto snapshot = registry.adbHandshakeSnapshot(id, 1);
+    while (snapshot.status != librebug::AdbHandshakeWorkerStatus::Failed &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        snapshot = registry.adbHandshakeSnapshot(id, 1);
+    }
+    CHECK(snapshot.status == librebug::AdbHandshakeWorkerStatus::Failed);
+    CHECK(snapshot.streamError == librebug::AdbStreamError::TransportError);
+    CHECK(registry.close(id, 1) == LIBUSB_SUCCESS);
+    CHECK(backend.transportClosed);
+
+    Backend fastbootBackend;
+    fastbootBackend.borrowed = borrowed;
+    librebug::UsbSessionRegistry fastbootRegistry(fastbootBackend);
+    auto fastboot = spec;
+    fastboot.protocol = 3;
+    const auto fastbootId = fastbootRegistry.open(borrowed, fastboot, 2);
+    CHECK(fastbootId > 0);
+    CHECK(fastbootRegistry.startAdbHandshake(fastbootId, 2,
+          std::make_unique<TestIdentity>()) == LIBUSB_ERROR_NOT_SUPPORTED);
+    CHECK(fastbootRegistry.close(fastbootId, 2) == LIBUSB_SUCCESS);
+    CHECK(!fastbootBackend.transportCreated);
+}
+
+void checkCloseCancelsBlockedHandshake(int borrowed) {
+    Backend backend;
+    backend.borrowed = borrowed;
+    backend.blockHandshake = true;
+    librebug::UsbSessionRegistry registry(backend);
+    const auto id = registry.open(borrowed, spec, 1);
+    CHECK(id > 0);
+    CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_SUCCESS);
+    {
+        std::unique_lock<std::mutex> lock(backend.handshakeSignal.mutex);
+        CHECK(backend.handshakeSignal.changed.wait_for(lock, std::chrono::seconds(5), [&] {
+            return backend.handshakeSignal.readSubmitted;
+        }));
+    }
+    CHECK(registry.close(id, 1) == LIBUSB_SUCCESS);
+    CHECK(backend.transportClosed);
+    CHECK(backend.count == 9);
+    const std::array<int, 9> expected{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (std::size_t i = 0; i < expected.size(); ++i) { CHECK(backend.calls[i] == expected[i]); }
+}
+
 void checkDefaultAlternateDoesNotSendRequest(int borrowed) {
     Backend backend(0, 0);
     backend.borrowed = borrowed;
@@ -331,6 +490,8 @@ int main() {
     checkConcurrentClose(input.get());
     checkDefaultAlternateDoesNotSendRequest(input.get());
     checkFastbootDoesNotCreateAdbTransport(input.get());
+    checkSessionHandshakeWorkerLifecycle(input.get());
+    checkCloseCancelsBlockedHandshake(input.get());
     // Real libusb must reject a non-USB descriptor while leaving its owner alive.
     const int before = fdCount();
     for (int i = 0; i < 1000; ++i) {

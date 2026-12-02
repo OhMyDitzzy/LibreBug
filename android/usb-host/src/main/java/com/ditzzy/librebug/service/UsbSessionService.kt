@@ -36,9 +36,13 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.ditzzy.librebug.nativebridge.NativeUsbSession
+import com.ditzzy.librebug.usb.AdbHandshakePhase
+import com.ditzzy.librebug.usb.AdbIdentityStore
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbOpenRequest
+import com.ditzzy.librebug.usb.UsbProtocol
 import com.ditzzy.librebug.usbhost.R
+import java.util.Arrays
 import java.util.concurrent.Executors
 
 class UsbSessionService : Service() {
@@ -49,11 +53,50 @@ class UsbSessionService : Service() {
     @Volatile private var destroyed = false
     private var closing = false
     private var openingToken = -1L
+    private var pollingLease: Lease? = null
+    private var lastHandshakeNotification = Int.MIN_VALUE
+
+    private val handshakePoll = object : Runnable {
+        override fun run() {
+            val current = pollingLease ?: return
+            if (destroyed || closing || lease !== current || !controller.isCurrent(current.generation)) return
+            when (NativeUsbSession.adbHandshakeStatus(current.id, current.generation)) {
+                HANDSHAKE_RUNNING -> {
+                    controller.adbHandshake(current.generation, AdbHandshakePhase.HANDSHAKING)
+                    notifyHandshake(HANDSHAKE_RUNNING, getString(R.string.usb_adb_handshaking))
+                    main.postDelayed(this, HANDSHAKE_POLL_INTERVAL_MS)
+                }
+                HANDSHAKE_AWAITING_AUTHORIZATION -> {
+                    controller.adbHandshake(current.generation, AdbHandshakePhase.AWAITING_AUTHORIZATION)
+                    notifyHandshake(HANDSHAKE_AWAITING_AUTHORIZATION,
+                        getString(R.string.usb_adb_waiting_authorization))
+                    main.postDelayed(this, HANDSHAKE_POLL_INTERVAL_MS)
+                }
+                HANDSHAKE_READY -> {
+                    controller.adbHandshake(current.generation, AdbHandshakePhase.READY)
+                    notifyHandshake(HANDSHAKE_READY, getString(R.string.usb_adb_ready))
+                    pollingLease = null
+                }
+                HANDSHAKE_CANCELLED -> {
+                    controller.adbHandshake(current.generation, AdbHandshakePhase.CANCELLED)
+                    pollingLease = null
+                }
+                else -> {
+                    controller.adbHandshake(current.generation, AdbHandshakePhase.FAILED)
+                    notifyHandshake(HANDSHAKE_FAILED, getString(R.string.usb_adb_handshake_failed))
+                    pollingLease = null
+                }
+            }
+        }
+    }
 
     private class Lease(val connection: UsbDeviceConnection, val id: Long, val generation: Long) {
         fun close() {
-            try { NativeUsbSession.closeSession(id, generation) }
-            finally { connection.close() }
+            try { NativeUsbSession.cancelAdbHandshake(id, generation) }
+            finally {
+                try { NativeUsbSession.closeSession(id, generation) }
+                finally { connection.close() }
+            }
         }
     }
 
@@ -112,6 +155,17 @@ class UsbSessionService : Service() {
                 spec.input, spec.output, spec.protocol.code, request.generation)
             Log.i(TAG, "Native interface open returned id=$nativeId generation=${request.generation}")
             check(nativeId > 0) { nativeError(nativeId) }
+            if (spec.protocol == UsbProtocol.ADB) {
+                stage = "ADB host identity"
+                val identity = AdbIdentityStore(this).loadOrCreatePkcs8()
+                try {
+                    stage = "ADB handshake"
+                    val result = NativeUsbSession.startAdbHandshake(nativeId, request.generation, identity)
+                    check(result == 0) { nativeError(result.toLong()) }
+                } finally {
+                    Arrays.fill(identity, 0)
+                }
+            }
             val opened = Lease(connection, nativeId, request.generation)
             connection = null
             nativeId = 0
@@ -126,6 +180,13 @@ class UsbSessionService : Service() {
                     controller.opened(request.generation)
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION,
                         notification(getString(R.string.usb_connection_open)))
+                    if (request.candidate.spec.protocol == UsbProtocol.ADB) {
+                        pollingLease = opened
+                        lastHandshakeNotification = Int.MIN_VALUE
+                        controller.adbHandshake(request.generation, AdbHandshakePhase.HANDSHAKING)
+                        main.removeCallbacks(handshakePoll)
+                        main.post(handshakePoll)
+                    }
                 }
             }
         } catch (error: Exception) {
@@ -151,6 +212,9 @@ class UsbSessionService : Service() {
 
     private fun closeConnection() {
         if (closing || destroyed) return
+        main.removeCallbacks(handshakePoll)
+        pollingLease = null
+        lastHandshakeNotification = Int.MIN_VALUE
         Log.i(TAG, "Closing USB session generation=$openingToken")
         closing = true
         worker.execute {
@@ -168,6 +232,9 @@ class UsbSessionService : Service() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(handshakePoll)
+        pollingLease = null
+        lastHandshakeNotification = Int.MIN_VALUE
         Log.w(TAG, "USB session service destroyed generation=$openingToken")
         destroyed = true
         // Cleanup follows any queued open; the UI stays busy until both descriptors are closed.
@@ -190,6 +257,12 @@ class UsbSessionService : Service() {
         else -> getString(R.string.usb_native_failed, code)
     }
 
+    private fun notifyHandshake(status: Int, message: String) {
+        if (lastHandshakeNotification == status) return
+        lastHandshakeNotification = status
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(message))
+    }
+
     private fun notification(message: String): Notification {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
             PendingIntent.getActivity(this, 0, it,
@@ -210,5 +283,11 @@ class UsbSessionService : Service() {
         private const val TAG = "LibreBugUsb"
         private const val CHANNEL = "usb_connection"
         private const val NOTIFICATION = 1
+        private const val HANDSHAKE_POLL_INTERVAL_MS = 250L
+        private const val HANDSHAKE_RUNNING = 1
+        private const val HANDSHAKE_AWAITING_AUTHORIZATION = 2
+        private const val HANDSHAKE_READY = 3
+        private const val HANDSHAKE_FAILED = 4
+        private const val HANDSHAKE_CANCELLED = 5
     }
 }

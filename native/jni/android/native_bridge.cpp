@@ -19,14 +19,25 @@
  */
 
 #include "core/native_runtime.hpp"
+#include "protocol/adb_rsa_identity.hpp"
 #include "transport/usb_session.hpp"
 
 #include <libusb.h>
+#include <limits>
 #include <new>
+#include <utility>
+#include <vector>
 
 #include <jni.h>
 
 namespace {
+
+void wipe(std::vector<std::uint8_t>* bytes) noexcept {
+    if (bytes == nullptr) { return; }
+    volatile std::uint8_t* data = bytes->data();
+    for (std::size_t i = 0; i < bytes->size(); ++i) { data[i] = 0; }
+    bytes->clear();
+}
 
 jlong openSession(JNIEnv*, jobject, jint fd, jint number, jint alternate,
                   jint input, jint output, jint protocol, jlong generation) noexcept {
@@ -42,6 +53,67 @@ jlong openSession(JNIEnv*, jobject, jint fd, jint number, jint alternate,
 jint closeSession(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
     try { return librebug::usbSessions().close(id, generation); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
+jbyteArray generateAdbIdentity(JNIEnv* env, jobject) noexcept {
+    try {
+        auto identity = librebug::AdbRsaIdentity::generate();
+        if (identity == nullptr) { return nullptr; }
+        std::vector<std::uint8_t> pkcs8;
+        if (!identity->exportPkcs8(&pkcs8) ||
+            pkcs8.size() > static_cast<std::size_t>(std::numeric_limits<jsize>::max())) {
+            wipe(&pkcs8);
+            return nullptr;
+        }
+        auto result = env->NewByteArray(static_cast<jsize>(pkcs8.size()));
+        if (result != nullptr) {
+            env->SetByteArrayRegion(result, 0, static_cast<jsize>(pkcs8.size()),
+                                    reinterpret_cast<const jbyte*>(pkcs8.data()));
+            if (env->ExceptionCheck()) { result = nullptr; }
+        }
+        wipe(&pkcs8);
+        return result;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+jint startAdbHandshake(JNIEnv* env, jobject, jlong id, jlong generation,
+                       jbyteArray encodedIdentity) noexcept {
+    if (encodedIdentity == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+    const jsize length = env->GetArrayLength(encodedIdentity);
+    if (env->ExceptionCheck()) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (length <= 0 || length > 16384) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try {
+        std::vector<std::uint8_t> pkcs8(static_cast<std::size_t>(length));
+        env->GetByteArrayRegion(encodedIdentity, 0, length,
+                                reinterpret_cast<jbyte*>(pkcs8.data()));
+        if (env->ExceptionCheck()) {
+            wipe(&pkcs8);
+            return LIBUSB_ERROR_INVALID_PARAM;
+        }
+        auto identity = librebug::AdbRsaIdentity::importPkcs8(pkcs8.data(), pkcs8.size());
+        wipe(&pkcs8);
+        if (identity == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+        return librebug::usbSessions().startAdbHandshake(id, generation, std::move(identity));
+    } catch (const std::bad_alloc&) {
+        return LIBUSB_ERROR_NO_MEM;
+    } catch (...) {
+        return LIBUSB_ERROR_OTHER;
+    }
+}
+
+jint cancelAdbHandshake(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
+    try { return librebug::usbSessions().cancelAdbHandshake(id, generation); }
+    catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
+jint adbHandshakeStatus(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
+    try {
+        return static_cast<jint>(librebug::usbSessions().adbHandshakeSnapshot(id, generation).status);
+    } catch (...) {
+        return static_cast<jint>(librebug::AdbHandshakeWorkerStatus::Failed);
+    }
 }
 
 jint checkRuntime(JNIEnv*, jobject) noexcept {
@@ -68,10 +140,14 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     const JNINativeMethod methods[] = {
         {"nativeOpenSession", "(IIIIIIJ)J", reinterpret_cast<void*>(openSession)},
         {"nativeCloseSession", "(JJ)I", reinterpret_cast<void*>(closeSession)},
+        {"nativeGenerateAdbIdentity", "()[B", reinterpret_cast<void*>(generateAdbIdentity)},
+        {"nativeStartAdbHandshake", "(JJ[B)I", reinterpret_cast<void*>(startAdbHandshake)},
+        {"nativeCancelAdbHandshake", "(JJ)I", reinterpret_cast<void*>(cancelAdbHandshake)},
+        {"nativeAdbHandshakeStatus", "(JJ)I", reinterpret_cast<void*>(adbHandshakeStatus)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},
         {"nativeUsbVersion", "()Ljava/lang/String;", reinterpret_cast<void*>(usbVersion)},
     };
-    const jint result = env->RegisterNatives(bridge, methods, 4);
+    const jint result = env->RegisterNatives(bridge, methods, 8);
     env->DeleteLocalRef(bridge);
     return result == JNI_OK ? JNI_VERSION_1_6 : JNI_ERR;
 }

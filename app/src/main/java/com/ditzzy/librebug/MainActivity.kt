@@ -54,6 +54,7 @@ import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.ui.theme.LibreBugTheme
 import com.ditzzy.librebug.usbhost.R as UsbR
 import com.ditzzy.librebug.usb.UsbCandidate
+import com.ditzzy.librebug.usb.AdbHandshakePhase
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbPhase
 import com.ditzzy.librebug.usb.UsbProtocol
@@ -124,7 +125,14 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                 }
                 if (state.phase == UsbPhase.CONNECTED) {
                     val status = when (state.selected?.spec?.protocol) {
-                        UsbProtocol.ADB -> UsbR.string.usb_adb_handshake_not_started
+                        UsbProtocol.ADB -> when (state.adbHandshakePhase) {
+                            AdbHandshakePhase.NOT_STARTED -> UsbR.string.usb_adb_handshake_not_started
+                            AdbHandshakePhase.HANDSHAKING -> UsbR.string.usb_adb_handshaking
+                            AdbHandshakePhase.AWAITING_AUTHORIZATION -> UsbR.string.usb_adb_waiting_authorization
+                            AdbHandshakePhase.READY -> UsbR.string.usb_adb_ready
+                            AdbHandshakePhase.FAILED -> UsbR.string.usb_adb_handshake_failed
+                            AdbHandshakePhase.CANCELLED -> UsbR.string.usb_adb_handshake_cancelled
+                        }
                         UsbProtocol.FASTBOOT -> UsbR.string.usb_fastboot_transport_only
                         null -> UsbR.string.usb_transport_only
                     }

@@ -162,6 +162,7 @@ class UsbHostController private constructor(private val context: Context) {
     internal fun request(token: Long): UsbOpenRequest? = lifecycle.request(token)
     internal fun isCurrent(token: Long): Boolean = lifecycle.isCurrent(token)
     internal fun opened(token: Long) = lifecycle.opened(token)
+    internal fun adbHandshake(token: Long, phase: AdbHandshakePhase) = lifecycle.adbHandshake(token, phase)
     internal fun fail(token: Long, message: String) {
         if (!isCurrent(token)) return
         cancelPermission()

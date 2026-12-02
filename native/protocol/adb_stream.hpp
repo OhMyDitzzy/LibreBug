@@ -71,8 +71,10 @@ enum class AdbStreamError {
 };
 
 AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
-                             std::uint32_t maxPayload, AdbPacket* output);
+                             std::uint32_t maxPayload, AdbPacket* output,
+                             std::chrono::milliseconds timeout = std::chrono::seconds(30));
 AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& packet,
-                              bool checksumEnabled);
+                              bool checksumEnabled,
+                              std::chrono::milliseconds timeout = std::chrono::seconds(30));
 
 }

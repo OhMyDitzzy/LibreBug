@@ -38,9 +38,25 @@ internal object NativeBridge {
 
     fun closeSession(id: Long, generation: Long): Int = nativeCloseSession(id, generation)
 
+    fun generateAdbIdentityPkcs8(): ByteArray =
+        checkNotNull(nativeGenerateAdbIdentity()) { "Could not create the ADB host identity" }
+
+    fun startAdbHandshake(id: Long, generation: Long, pkcs8: ByteArray): Int =
+        nativeStartAdbHandshake(id, generation, pkcs8)
+
+    fun cancelAdbHandshake(id: Long, generation: Long): Int =
+        nativeCancelAdbHandshake(id, generation)
+
+    fun adbHandshakeStatus(id: Long, generation: Long): Int =
+        nativeAdbHandshakeStatus(id, generation)
+
     private external fun nativeOpenSession(fd: Int, number: Int, alternate: Int, input: Int,
                                           output: Int, protocol: Int, generation: Long): Long
     private external fun nativeCloseSession(id: Long, generation: Long): Int
+    private external fun nativeGenerateAdbIdentity(): ByteArray?
+    private external fun nativeStartAdbHandshake(id: Long, generation: Long, pkcs8: ByteArray): Int
+    private external fun nativeCancelAdbHandshake(id: Long, generation: Long): Int
+    private external fun nativeAdbHandshakeStatus(id: Long, generation: Long): Int
     private external fun nativeCheckRuntime(): Int
     private external fun nativeUsbVersion(): String
 }

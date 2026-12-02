@@ -91,3 +91,9 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+      - name: Compile Android instrumentation test sources
+        run: |
+          ./gradlew --no-daemon --max-workers=2 --console=plain \
+            :usb-host:compileDebugAndroidTestSources \
+            :native-bridge:compileDebugAndroidTestSources

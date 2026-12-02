@@ -22,6 +22,7 @@
 
 #include "core/unique_fd.hpp"
 #include "transport/adb_usb_transport.hpp"
+#include "transport/adb_handshake_worker.hpp"
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -69,13 +70,18 @@ public:
     UsbSession(const UsbSession&) = delete;
     UsbSession& operator=(const UsbSession&) = delete;
     int open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept;
+    int startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noexcept;
+    void cancelAdbHandshake() noexcept;
+    AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
 private:
     UsbBackend& backend_;
     UniqueFd fd_;
     void* context_ = nullptr;
     void* handle_ = nullptr;
     std::unique_ptr<AdbUsbTransport> adbTransport_;
+    std::unique_ptr<AdbHandshakeWorker> adbHandshakeWorker_;
     int interface_ = -1;
+    int protocol_ = 0;
     bool claimed_ = false;
 };
 
@@ -84,9 +90,14 @@ public:
     explicit UsbSessionRegistry(UsbBackend& backend) noexcept : backend_(backend) {}
     std::int64_t open(int borrowedFd, const UsbInterfaceSpec& spec, std::int64_t generation);
     int close(std::int64_t id, std::int64_t generation) noexcept;
+    int startAdbHandshake(std::int64_t id, std::int64_t generation,
+                          std::unique_ptr<AdbHostIdentity> identity) noexcept;
+    int cancelAdbHandshake(std::int64_t id, std::int64_t generation) noexcept;
+    AdbHandshakeWorkerSnapshot adbHandshakeSnapshot(std::int64_t id,
+                                                     std::int64_t generation) const noexcept;
 private:
     UsbBackend& backend_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     bool changing_ = false;
     std::int64_t nextId_ = 1;
     std::int64_t id_ = 0;
