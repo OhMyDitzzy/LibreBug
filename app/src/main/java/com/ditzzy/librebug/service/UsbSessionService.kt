@@ -33,6 +33,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.ditzzy.librebug.MainActivity
 import com.ditzzy.librebug.R
@@ -95,16 +96,22 @@ class UsbSessionService : Service() {
         if (destroyed || !controller.isCurrent(request.generation)) return
         var connection: UsbDeviceConnection? = null
         var nativeId = 0L
+        var stage = "device lookup"
         try {
             val manager = getSystemService(UsbManager::class.java)
             val device = manager.deviceList[request.candidate.deviceName] ?: error(getString(R.string.usb_detached))
             check(manager.hasPermission(device)) { getString(R.string.usb_permission_denied) }
+            stage = "UsbManager.openDevice"
+            Log.i(TAG, "Opening device=${request.candidate.deviceName} protocol=${request.candidate.spec.protocol.label} interface=${request.candidate.spec.number} alternate=${request.candidate.spec.alternate} generation=${request.generation}")
             connection = manager.openDevice(device) ?: error(getString(R.string.usb_open_failed))
             val fd = connection.fileDescriptor
             check(fd >= 0) { getString(R.string.usb_open_failed) }
             val spec = request.candidate.spec
+            stage = "NativeBridge.openSession"
+            Log.i(TAG, "UsbManager opened device=${request.candidate.deviceName} fdValid=${fd >= 0}; opening native interface")
             nativeId = NativeBridge.openSession(fd, spec.number, spec.alternate,
                 spec.input, spec.output, spec.protocol.code, request.generation)
+            Log.i(TAG, "Native interface open returned id=$nativeId generation=${request.generation}")
             check(nativeId > 0) { nativeError(nativeId) }
             val opened = Lease(connection, nativeId, request.generation)
             connection = null
@@ -114,6 +121,7 @@ class UsbSessionService : Service() {
                 return
             }
             lease = opened
+            Log.i(TAG, "USB interface open device=${request.candidate.deviceName} generation=${request.generation}")
             main.post {
                 if (!destroyed && controller.isCurrent(request.generation)) {
                     controller.opened(request.generation)
@@ -122,8 +130,10 @@ class UsbSessionService : Service() {
                 }
             }
         } catch (error: Exception) {
+            Log.e(TAG, "USB open failed at stage=$stage device=${request.candidate.deviceName} generation=${request.generation}", error)
             failed(request.generation, error.message ?: getString(R.string.usb_open_failed))
         } catch (_: LinkageError) {
+            Log.e(TAG, "USB native bridge unavailable device=${request.candidate.deviceName} generation=${request.generation}")
             failed(request.generation, getString(R.string.usb_native_unavailable))
         } finally {
             try { if (nativeId > 0) NativeBridge.closeSession(nativeId, request.generation) }
@@ -142,6 +152,7 @@ class UsbSessionService : Service() {
 
     private fun closeConnection() {
         if (closing || destroyed) return
+        Log.i(TAG, "Closing USB session generation=$openingToken")
         closing = true
         worker.execute {
             try { lease?.close() }
@@ -158,6 +169,7 @@ class UsbSessionService : Service() {
     }
 
     override fun onDestroy() {
+        Log.w(TAG, "USB session service destroyed generation=$openingToken")
         destroyed = true
         // Cleanup follows any queued open; the UI stays busy until both descriptors are closed.
         worker.execute {
@@ -192,6 +204,7 @@ class UsbSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     companion object {
         const val EXTRA_GENERATION = "com.ditzzy.librebug.GENERATION"
+        private const val TAG = "LibreBugUsb"
         private const val CHANNEL = "usb_connection"
         private const val NOTIFICATION = 1
     }

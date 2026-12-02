@@ -48,7 +48,7 @@ int fdCount() {
 
 class Backend final : public librebug::UsbBackend {
 public:
-    explicit Backend(int failure = 0) : failure_(failure) {}
+    explicit Backend(int failure = 0, int alternate = 2) : failure_(failure), alternate_(alternate) {}
     int initialize(void** context) noexcept override {
         stage(1);
         if (failure_ == 1) { return LIBUSB_ERROR_IO; }
@@ -65,7 +65,7 @@ public:
         return 0;
     }
     int validate(void* handle, const librebug::UsbInterfaceSpec& value) noexcept override {
-        CHECK(handle == this && value.number == 7 && value.alternate == 2);
+        CHECK(handle == this && value.number == 7 && value.alternate == alternate_);
         stage(3);
         return failure_ == 3 ? LIBUSB_ERROR_INVALID_PARAM : 0;
     }
@@ -75,7 +75,7 @@ public:
         return failure_ == 4 ? LIBUSB_ERROR_BUSY : 0;
     }
     int setAlternate(void* handle, int number, int alternate) noexcept override {
-        CHECK(handle == this && number == 7 && alternate == 2);
+        CHECK(handle == this && number == 7 && alternate == alternate_);
         stage(5);
         return failure_ == 5 ? LIBUSB_ERROR_IO : 0;
     }
@@ -110,6 +110,7 @@ public:
     bool proceed = false;
 private:
     int failure_;
+    int alternate_;
 };
 
 void checkDescriptors() {
@@ -249,6 +250,20 @@ void checkConcurrentClose(int borrowed) {
     CHECK(nextId > id && registry.close(nextId, 2) == 0);
 }
 
+void checkDefaultAlternateDoesNotSendRequest(int borrowed) {
+    Backend backend(0, 0);
+    backend.borrowed = borrowed;
+    librebug::UsbSessionRegistry registry(backend);
+    auto defaultAlternate = spec;
+    defaultAlternate.alternate = 0;
+    const auto id = registry.open(borrowed, defaultAlternate, 1);
+    CHECK(id > 0);
+    CHECK(registry.close(id, 1) == 0);
+    const std::array<int, 7> expected{1, 2, 3, 4, 6, 7, 8};
+    CHECK(backend.count == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) { CHECK(backend.calls[i] == expected[i]); }
+}
+
 }
 
 int main() {
@@ -258,6 +273,7 @@ int main() {
     checkDescriptors();
     checkLifetime(input.get());
     checkConcurrentClose(input.get());
+    checkDefaultAlternateDoesNotSendRequest(input.get());
     // Real libusb must reject a non-USB descriptor while leaving its owner alive.
     const int before = fdCount();
     for (int i = 0; i < 1000; ++i) {

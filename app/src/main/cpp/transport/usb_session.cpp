@@ -126,8 +126,9 @@ int UsbSession::open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept {
     if (result != LIBUSB_SUCCESS) { return result; }
     interface_ = spec.number;
     claimed_ = true;
-    // Selecting even alternate zero avoids inheriting an earlier client's alternate setting.
-    return backend_.setAlternate(handle_, spec.number, spec.alternate);
+    // Configuration starts interfaces at alternate zero; avoid sending a redundant control request.
+    return spec.alternate == 0 ? LIBUSB_SUCCESS
+                               : backend_.setAlternate(handle_, spec.number, spec.alternate);
 }
 
 std::int64_t UsbSessionRegistry::open(int fd, const UsbInterfaceSpec& spec, std::int64_t generation) {

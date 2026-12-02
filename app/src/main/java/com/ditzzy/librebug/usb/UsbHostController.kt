@@ -29,6 +29,7 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.R
 import com.ditzzy.librebug.service.UsbSessionService
@@ -46,6 +47,7 @@ internal class UsbHostController private constructor(private val context: Contex
         override fun onReceive(context: Context, intent: Intent) {
             val device = deviceExtra(intent) ?: return
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                Log.w(TAG, "USB detached device=${device.deviceName} vid=${device.vendorId} pid=${device.productId} selected=${state.value.selected?.deviceName}")
                 attachments.detached(device.deviceName)
                 if (state.value.selected?.deviceName == device.deviceName) {
                     disconnect(context.getString(R.string.usb_detached_broadcast))
@@ -53,6 +55,7 @@ internal class UsbHostController private constructor(private val context: Contex
             } else if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
                 // A repeated attach notification must not close the live session.
                 val attachment = attachments.attached(device.deviceName)
+                Log.i(TAG, "USB attached device=${device.deviceName} vid=${device.vendorId} pid=${device.productId} new=${attachment.isNew}")
                 if (attachment.isNew && state.value.selected?.let {
                         it.deviceName == device.deviceName && it.attachment != attachment.epoch
                     } == true) {
@@ -93,9 +96,11 @@ internal class UsbHostController private constructor(private val context: Contex
             val selected = state.value.selected
             if (selected != null && state.value.busy && state.value.phase != UsbPhase.CLOSING &&
                 candidates.none { it == selected }) {
+                Log.w(TAG, "Selected interface disappeared device=${selected.deviceName} interface=${selected.spec.number} protocol=${selected.spec.protocol.label}")
                 disconnect(context.getString(R.string.usb_interface_disappeared))
             }
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "USB enumeration failed", error)
             if (state.value.canConnect) lifecycle.failCurrent(context.getString(R.string.usb_enumeration_failed))
         }
     }
@@ -181,6 +186,7 @@ internal class UsbHostController private constructor(private val context: Contex
     private val permissionAction get() = "${context.packageName}.USB_PERMISSION"
 
     companion object {
+        private const val TAG = "LibreBugUsb"
         @Volatile private var instance: UsbHostController? = null
         fun get(context: Context): UsbHostController = instance ?: synchronized(this) {
             instance ?: UsbHostController(context.applicationContext).also { instance = it }

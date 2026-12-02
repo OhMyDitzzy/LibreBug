@@ -5,10 +5,12 @@
     <string name="usb_choose_device">Choose a device</string>
     <string name="usb_waiting_permission">Waiting for USB permission…</string>
     <string name="usb_opening">Opening USB connection…</string>
-    <string name="usb_connection_open">USB connection open</string>
+    <string name="usb_connection_open">USB interface open</string>
     <string name="usb_closing">Closing USB connection…</string>
     <string name="usb_connection_failed">Could not open USB connection</string>
-    <string name="usb_transport_only">The USB interface is connected. ADB commands and Fastboot operations are not available yet.</string>
+    <string name="usb_transport_only">Only the USB interface is open. Protocol communication has not started.</string>
+    <string name="usb_adb_handshake_not_started">LibreBug has not started the ADB handshake yet, so the target’s ADB authorization prompt will not appear.</string>
+    <string name="usb_fastboot_transport_only">The USB interface is open. Fastboot commands are not available yet.</string>
     <string name="usb_host_unavailable">This device does not support USB host mode.</string>
     <string name="usb_no_devices">No ADB or Fastboot interface found. Connect a device with a USB OTG cable. For ADB, enable USB debugging on the target device.</string>
     <string name="usb_connect">Connect</string>

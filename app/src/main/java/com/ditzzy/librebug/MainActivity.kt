@@ -55,6 +55,7 @@ import com.ditzzy.librebug.ui.theme.LibreBugTheme
 import com.ditzzy.librebug.usb.UsbCandidate
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbPhase
+import com.ditzzy.librebug.usb.UsbProtocol
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -120,7 +121,14 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                 if (state.phase in listOf(UsbPhase.PERMISSION, UsbPhase.OPENING, UsbPhase.CLOSING)) {
                     CircularProgressIndicator(Modifier.padding(top = 12.dp))
                 }
-                if (state.phase == UsbPhase.CONNECTED) Text(stringResource(R.string.usb_transport_only))
+                if (state.phase == UsbPhase.CONNECTED) {
+                    val status = when (state.selected?.spec?.protocol) {
+                        UsbProtocol.ADB -> R.string.usb_adb_handshake_not_started
+                        UsbProtocol.FASTBOOT -> R.string.usb_fastboot_transport_only
+                        null -> R.string.usb_transport_only
+                    }
+                    Text(stringResource(status))
+                }
                 if (state.busy && state.phase != UsbPhase.CLOSING) {
                     OutlinedButton(onClick = { controller.disconnect() }) {
                         Text(stringResource(if (state.phase == UsbPhase.CONNECTED)
