@@ -52,9 +52,12 @@
       "revision": "52bb3988e3475e37664b0dd5395af49a55d343a2",
       "tag": "0.20251002.0",
       "license": "Apache-2.0 AND other-per-file",
-      "integration": "pinned_for_adb_crypto_phase_not_linked",
+      "integration": "vendored_crypto_source_subset",
       "license_sha256": "827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f",
-      "patches": []
+      "patches": [],
+      "archive": "boringssl-0.20251002.0.tar.gz",
+      "archive_sha256": "e5f70daadee459a1f1ea182956ce69ec65a8cc2110fc5aaaf39e45378d60c7ed",
+      "source_file_count": 819
     }
   ]
 }

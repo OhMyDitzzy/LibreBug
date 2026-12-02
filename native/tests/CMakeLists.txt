@@ -38,3 +38,13 @@ add_executable(librebug_adb_handshake_test adb_handshake_test.cpp)
 target_link_libraries(librebug_adb_handshake_test PRIVATE librebug_core)
 target_compile_options(librebug_adb_handshake_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME adb_handshake COMMAND librebug_adb_handshake_test)
+
+add_executable(librebug_adb_rsa_identity_test adb_rsa_identity_test.cpp)
+target_link_libraries(librebug_adb_rsa_identity_test PRIVATE librebug_core)
+target_compile_options(librebug_adb_rsa_identity_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME adb_rsa_identity COMMAND librebug_adb_rsa_identity_test)
+
+add_executable(librebug_adb_stream_test adb_stream_test.cpp)
+target_link_libraries(librebug_adb_stream_test PRIVATE librebug_core)
+target_compile_options(librebug_adb_stream_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME adb_stream COMMAND librebug_adb_stream_test)

@@ -38,6 +38,24 @@ foreach(index RANGE 0 ${last_source})
     endif()
 endforeach()
 
+string(JSON boringssl_archive GET "${upstream_lock}" dependencies 2 archive)
+string(JSON boringssl_sha256 GET "${upstream_lock}" dependencies 2 archive_sha256)
+set(boringssl_archive_path "${CMAKE_CURRENT_SOURCE_DIR}/${boringssl_archive}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${boringssl_archive_path}")
+file(SHA256 "${boringssl_archive_path}" boringssl_actual_sha256)
+if(NOT boringssl_actual_sha256 STREQUAL boringssl_sha256)
+    message(FATAL_ERROR "Vendored BoringSSL archive checksum mismatch")
+endif()
+
+set(boringssl_source_dir "${CMAKE_CURRENT_BINARY_DIR}/_deps/boringssl-${boringssl_sha256}")
+if(NOT EXISTS "${boringssl_source_dir}/CMakeLists.txt")
+    file(MAKE_DIRECTORY "${boringssl_source_dir}")
+    file(ARCHIVE_EXTRACT INPUT "${boringssl_archive_path}" DESTINATION "${boringssl_source_dir}")
+endif()
+
+set(BUILD_TESTING OFF)
+add_subdirectory("${boringssl_source_dir}" "${CMAKE_CURRENT_BINARY_DIR}/boringssl-build" EXCLUDE_FROM_ALL)
+
 add_library(librebug_usb STATIC
     libusb/libusb/core.c
     libusb/libusb/descriptor.c

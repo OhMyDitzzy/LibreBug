@@ -43,9 +43,11 @@ add_library(librebug_core STATIC
     core/native_runtime.cpp
     protocol/adb_handshake.cpp
     protocol/adb_packet.cpp
+    protocol/adb_rsa_identity.cpp
+    protocol/adb_stream.cpp
     transport/usb_session.cpp)
 target_include_directories(librebug_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(librebug_core PUBLIC librebug_usb)
+target_link_libraries(librebug_core PUBLIC librebug_usb crypto)
 target_compile_options(librebug_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 if(LIBREBUG_BUILD_JNI)

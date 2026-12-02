@@ -1,0 +1,69 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "protocol/adb_packet.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace librebug {
+
+enum class AdbIoStatus {
+    Ok,
+    Eof,
+    Timeout,
+    Cancelled,
+    Error,
+};
+
+class AdbByteTransport {
+public:
+    virtual ~AdbByteTransport() = default;
+
+    // Implementations may return a short transfer. The bytes reported in actualLength
+    // are consumed even when the status is not Ok.
+    virtual AdbIoStatus read(std::uint8_t* destination, std::size_t requested,
+                             std::size_t* actualLength) noexcept = 0;
+    virtual AdbIoStatus write(const std::uint8_t* source, std::size_t requested,
+                              std::size_t* actualLength) noexcept = 0;
+};
+
+enum class AdbStreamError {
+    None,
+    InvalidArgument,
+    AllocationFailure,
+    EndOfStream,
+    TruncatedHeader,
+    TruncatedPayload,
+    Timeout,
+    Cancelled,
+    TransportError,
+    PayloadTooLarge,
+    PacketError,
+};
+
+AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
+                             std::uint32_t maxPayload, AdbPacket* output);
+AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& packet,
+                              bool checksumEnabled);
+
+}
