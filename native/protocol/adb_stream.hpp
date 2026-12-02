@@ -22,6 +22,7 @@
 
 #include "protocol/adb_packet.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -30,6 +31,7 @@ namespace librebug {
 enum class AdbIoStatus {
     Ok,
     Eof,
+    Detached,
     Timeout,
     Cancelled,
     Error,
@@ -46,6 +48,11 @@ public:
                              std::size_t* actualLength) noexcept = 0;
     virtual AdbIoStatus write(const std::uint8_t* source, std::size_t requested,
                               std::size_t* actualLength) noexcept = 0;
+
+    // A session may cancel the event pump while a protocol worker is blocked.
+    // Implementations that do not own asynchronous work can keep the default.
+    virtual void cancel() noexcept {}
+    virtual void setDeadline(std::chrono::steady_clock::time_point) noexcept {}
 };
 
 enum class AdbStreamError {
@@ -55,6 +62,7 @@ enum class AdbStreamError {
     EndOfStream,
     TruncatedHeader,
     TruncatedPayload,
+    Detached,
     Timeout,
     Cancelled,
     TransportError,

@@ -21,10 +21,13 @@
 #include "protocol/adb_stream.hpp"
 
 #include <array>
+#include <chrono>
 #include <utility>
 
 namespace librebug {
 namespace {
+
+constexpr auto kAdbPacketDeadline = std::chrono::seconds(30);
 
 AdbStreamError mapIoStatus(AdbIoStatus status) noexcept {
     switch (status) {
@@ -32,6 +35,8 @@ AdbStreamError mapIoStatus(AdbIoStatus status) noexcept {
             return AdbStreamError::None;
         case AdbIoStatus::Eof:
             return AdbStreamError::EndOfStream;
+        case AdbIoStatus::Detached:
+            return AdbStreamError::Detached;
         case AdbIoStatus::Timeout:
             return AdbStreamError::Timeout;
         case AdbIoStatus::Cancelled:
@@ -106,6 +111,7 @@ AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
     output->header = AdbPacketHeader{};
     output->payload.clear();
 
+    transport.setDeadline(std::chrono::steady_clock::now() + kAdbPacketDeadline);
     std::array<std::uint8_t, kAdbHeaderSize> encodedHeader{};
     const auto headerResult = readExact(transport, encodedHeader.data(), encodedHeader.size(), true);
     if (headerResult != AdbStreamError::None) {
@@ -149,7 +155,13 @@ AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& pack
         if (mappedError != AdbStreamError::None) {
             return mappedError;
         }
-        return writeAll(transport, encoded.data(), encoded.size());
+        transport.setDeadline(std::chrono::steady_clock::now() + kAdbPacketDeadline);
+        // USB ADB sends the header and payload as separate transfers. Keep the
+        // same deadline across both and never send payload after a failed header.
+        const auto headerResult = writeAll(transport, encoded.data(), kAdbHeaderSize);
+        if (headerResult != AdbStreamError::None) { return headerResult; }
+        return writeAll(transport, encoded.data() + kAdbHeaderSize,
+                        encoded.size() - kAdbHeaderSize);
     } catch (...) {
         return AdbStreamError::AllocationFailure;
     }

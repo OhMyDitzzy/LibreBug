@@ -22,6 +22,8 @@
 
 #include <libusb.h>
 #include <limits>
+#include <new>
+#include <utility>
 
 namespace librebug {
 
@@ -85,6 +87,42 @@ public:
             owned(config, libusb_free_config_descriptor);
         return validateUsbInterface(*config, spec);
     }
+    int bulkOutPacketSize(void* handle, const UsbInterfaceSpec& spec,
+                          std::uint16_t* size) noexcept override {
+        if (size == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+        libusb_config_descriptor* config = nullptr;
+        const int result = libusb_get_active_config_descriptor(
+            libusb_get_device(static_cast<libusb_device_handle*>(handle)), &config);
+        if (result != LIBUSB_SUCCESS) { return result; }
+        std::unique_ptr<libusb_config_descriptor, decltype(&libusb_free_config_descriptor)>
+            owned(config, libusb_free_config_descriptor);
+        for (int i = 0; i < config->bNumInterfaces; ++i) {
+            const auto& interface = config->interface[i];
+            for (int a = 0; a < interface.num_altsetting; ++a) {
+                const auto& alt = interface.altsetting[a];
+                if (alt.bInterfaceNumber != spec.number || alt.bAlternateSetting != spec.alternate) {
+                    continue;
+                }
+                for (int e = 0; e < alt.bNumEndpoints; ++e) {
+                    const auto& endpoint = alt.endpoint[e];
+                    if (endpoint.bEndpointAddress == spec.endpointOut &&
+                        (endpoint.bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) == LIBUSB_TRANSFER_TYPE_BULK &&
+                        endpoint.wMaxPacketSize > 0) {
+                        *size = endpoint.wMaxPacketSize;
+                        return LIBUSB_SUCCESS;
+                    }
+                }
+            }
+        }
+        return LIBUSB_ERROR_NOT_FOUND;
+    }
+    std::unique_ptr<AdbUsbTransport> createAdbTransport(
+        void* context, void* handle, const UsbInterfaceSpec& spec,
+        std::uint16_t maxPacketSize) noexcept override {
+        auto* transport = new (std::nothrow) AdbUsbTransport(
+            context, handle, spec.endpointIn, spec.endpointOut, maxPacketSize);
+        return std::unique_ptr<AdbUsbTransport>(transport);
+    }
     int claim(void* handle, int number) noexcept override {
         return libusb_claim_interface(static_cast<libusb_device_handle*>(handle), number);
     }
@@ -106,6 +144,8 @@ UsbBackend& systemUsbBackend() noexcept {
 }
 
 UsbSession::~UsbSession() {
+    if (adbTransport_ != nullptr) { adbTransport_->close(); }
+    adbTransport_.reset();
     if (claimed_) { backend_.release(handle_, interface_); }
     if (handle_ != nullptr) { backend_.close(handle_); }
     fd_.reset();
@@ -127,8 +167,17 @@ int UsbSession::open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept {
     interface_ = spec.number;
     claimed_ = true;
     // Configuration starts interfaces at alternate zero; avoid sending a redundant control request.
-    return spec.alternate == 0 ? LIBUSB_SUCCESS
-                               : backend_.setAlternate(handle_, spec.number, spec.alternate);
+    result = spec.alternate == 0 ? LIBUSB_SUCCESS
+                                 : backend_.setAlternate(handle_, spec.number, spec.alternate);
+    if (result != LIBUSB_SUCCESS || spec.protocol != 1) { return result; }
+
+    std::uint16_t packetSize = 0;
+    result = backend_.bulkOutPacketSize(handle_, spec, &packetSize);
+    if (result != LIBUSB_SUCCESS) { return result; }
+    if (packetSize == 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+    adbTransport_ = backend_.createAdbTransport(context_, handle_, spec, packetSize);
+    if (adbTransport_ == nullptr) { return LIBUSB_ERROR_NO_MEM; }
+    return adbTransport_->start() ? LIBUSB_SUCCESS : LIBUSB_ERROR_OTHER;
 }
 
 std::int64_t UsbSessionRegistry::open(int fd, const UsbInterfaceSpec& spec, std::int64_t generation) {

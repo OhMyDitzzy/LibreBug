@@ -44,12 +44,18 @@ public:
     std::vector<std::uint8_t> output;
     std::vector<std::size_t> readChunks;
     std::vector<std::size_t> writeChunks;
+    std::vector<std::size_t> writeRequests;
+    int deadlineUpdates = 0;
     AdbIoStatus readFailure = AdbIoStatus::Ok;
     AdbIoStatus writeFailure = AdbIoStatus::Ok;
     std::size_t readFailureAfter = static_cast<std::size_t>(-1);
     std::size_t writeFailureAfter = static_cast<std::size_t>(-1);
 
     std::size_t bytesRead() const noexcept { return readOffset; }
+
+    void setDeadline(std::chrono::steady_clock::time_point) noexcept override {
+        ++deadlineUpdates;
+    }
 
     AdbIoStatus read(std::uint8_t* destination, std::size_t requested,
                      std::size_t* actualLength) noexcept override {
@@ -78,6 +84,7 @@ public:
         if (actualLength == nullptr || source == nullptr || requested == 0) {
             return AdbIoStatus::Error;
         }
+        writeRequests.push_back(requested);
         const auto chunk = writeChunks.empty() ? requested
             : writeChunks[std::min(writeCalls, writeChunks.size() - 1)];
         const auto count = std::min(requested, chunk);
@@ -226,6 +233,7 @@ void testFailureWithCompleteTransfer() {
         AdbStreamError expected;
     };
     const Failure failures[] = {
+        {AdbIoStatus::Detached, AdbStreamError::Detached},
         {AdbIoStatus::Timeout, AdbStreamError::Timeout},
         {AdbIoStatus::Cancelled, AdbStreamError::Cancelled},
         {AdbIoStatus::Error, AdbStreamError::TransportError},
@@ -277,6 +285,37 @@ void testMissingPayloadAndZeroProgress() {
     CHECK(stalledWriter.output.empty());
 }
 
+void testHeaderPayloadBoundariesAndSharedDeadline() {
+    const auto packet = samplePacket();
+    FakeTransport writer;
+    CHECK(librebug::writeAdbPacket(writer, packet, true) == AdbStreamError::None);
+    CHECK((writer.writeRequests == std::vector<std::size_t>{
+        librebug::kAdbHeaderSize, packet.payload.size()}));
+    CHECK(writer.deadlineUpdates == 1);
+
+    FakeTransport failedHeader;
+    failedHeader.writeFailure = AdbIoStatus::Timeout;
+    failedHeader.writeFailureAfter = librebug::kAdbHeaderSize;
+    CHECK(librebug::writeAdbPacket(failedHeader, packet, true) == AdbStreamError::Timeout);
+    CHECK((failedHeader.writeRequests == std::vector<std::size_t>{librebug::kAdbHeaderSize}));
+    CHECK(failedHeader.output.size() == librebug::kAdbHeaderSize);
+
+    auto empty = packet;
+    empty.payload.clear();
+    empty.header.dataLength = 0;
+    FakeTransport emptyWriter;
+    CHECK(librebug::writeAdbPacket(emptyWriter, empty, true) == AdbStreamError::None);
+    CHECK((emptyWriter.writeRequests == std::vector<std::size_t>{librebug::kAdbHeaderSize}));
+
+    FakeTransport reader;
+    reader.input = writer.output;
+    reader.readChunks = {1};
+    librebug::AdbPacket decoded;
+    CHECK(librebug::readAdbPacket(reader, true, librebug::kAdbMaxPayload, &decoded) ==
+          AdbStreamError::None);
+    CHECK(decoded.payload == packet.payload && reader.deadlineUpdates == 1);
+}
+
 }
 
 int main() {
@@ -285,5 +324,6 @@ int main() {
     testPacketValidationAndBounds();
     testFailureWithCompleteTransfer();
     testMissingPayloadAndZeroProgress();
+    testHeaderPayloadBoundariesAndSharedDeadline();
     std::cout << "ADB stream passed: partial I/O, terminal errors, truncation, no progress and bounds\n";
 }

@@ -27,7 +27,9 @@
 #include <cstdlib>
 #include <dirent.h>
 #include <iostream>
+#include <new>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -36,6 +38,22 @@ namespace {
 } } while (false)
 
 constexpr librebug::UsbInterfaceSpec spec{7, 2, 0x83, 4, 1};
+
+class IdleTransferBackend final : public librebug::AdbBulkTransferBackend {
+public:
+    IdleTransferBackend(bool* closed, bool startOk) : closed_(closed), startOk_(startOk) {}
+    bool start() noexcept override { return startOk_; }
+    int submit(bool, std::uint8_t*, std::size_t, unsigned int, Completion, void*) noexcept override {
+        return -1;
+    }
+    int cancel() noexcept override { return -1; }
+    int poll(std::chrono::milliseconds) noexcept override { return 0; }
+    void interrupt() noexcept override {}
+    void close() noexcept override { *closed_ = true; }
+private:
+    bool* closed_;
+    bool startOk_;
+};
 
 int fdCount() {
     DIR* dir = opendir("/proc/self/fd");
@@ -81,7 +99,8 @@ public:
     }
     void release(void* handle, int number) noexcept override {
         CHECK(handle == this && number == 7 && fcntl(duplicate, F_GETFD) >= 0);
-        stage(6);
+        CHECK(!transportCreated || transportClosed);
+        stage(7);
         if (blockRelease) {
             std::unique_lock<std::mutex> lock(gate);
             releasing = true;
@@ -89,21 +108,44 @@ public:
             changed.wait(lock, [&] { return proceed; });
         }
     }
+    int bulkOutPacketSize(void* handle, const librebug::UsbInterfaceSpec& value,
+                          std::uint16_t* size) noexcept override {
+        CHECK(handle == this && value.number == 7 && size != nullptr);
+        stage(6);
+        if (failure_ == 6) { return LIBUSB_ERROR_IO; }
+        *size = failure_ == 9 ? 0 : 512;
+        return 0;
+    }
+    std::unique_ptr<librebug::AdbUsbTransport> createAdbTransport(
+        void*, void*, const librebug::UsbInterfaceSpec& value,
+        std::uint16_t maxPacketSize) noexcept override {
+        if (failure_ == 7) { return {}; }
+        transportCreated = true;
+        transportClosed = false;
+        auto backend = std::unique_ptr<IdleTransferBackend>(
+            new (std::nothrow) IdleTransferBackend(&transportClosed, failure_ != 8));
+        if (backend == nullptr) { return {}; }
+        auto* transport = new (std::nothrow) librebug::AdbUsbTransport(
+            std::move(backend), value.endpointIn, value.endpointOut, maxPacketSize);
+        return std::unique_ptr<librebug::AdbUsbTransport>(transport);
+    }
     void close(void* handle) noexcept override {
         CHECK(handle == this && fcntl(duplicate, F_GETFD) >= 0);
-        stage(7);
+        stage(8);
     }
     void exit(void* context) noexcept override {
         CHECK(context == this && (duplicate < 0 || fcntl(duplicate, F_GETFD) == -1));
         CHECK(fcntl(borrowed, F_GETFD) >= 0);
-        stage(8);
+        stage(9);
     }
     void stage(int stage) noexcept { CHECK(count < calls.size()); calls[count++] = stage; }
     int borrowed = -1;
     int duplicate = -1;
-    std::array<int, 8> calls{};
+    std::array<int, 10> calls{};
     std::size_t count = 0;
     bool blockRelease = false;
+    bool transportCreated = false;
+    bool transportClosed = false;
     std::mutex gate;
     std::condition_variable changed;
     bool releasing = false;
@@ -172,7 +214,7 @@ void checkDescriptors() {
 
 void checkLifetime(int borrowed) {
     const int before = fdCount();
-    for (int failure = 0; failure <= 5; ++failure) {
+    for (int failure = 0; failure <= 9; ++failure) {
         for (int iteration = 0; iteration < 1000; ++iteration) {
             Backend backend(failure);
             backend.borrowed = borrowed;
@@ -188,13 +230,13 @@ void checkLifetime(int borrowed) {
                 CHECK(id < 0);
             }
             // Failures before claim must never release an interface they do not own.
-            std::array<int, 8> expected{1, 2, 3, 4, 5, 6, 7, 8};
-            std::size_t count = 8;
+            std::array<int, 9> expected{1, 2, 3, 4, 5, 6, 7, 8, 9};
+            std::size_t count = 9;
             if (failure > 0) {
-                count = static_cast<std::size_t>(failure);
-                if (failure == 5) { expected[count++] = 6; }
-                if (failure >= 3) { expected[count++] = 7; }
-                if (failure >= 2) { expected[count++] = 8; }
+                count = static_cast<std::size_t>(failure > 6 ? 6 : failure);
+                if (failure >= 5) { expected[count++] = 7; }
+                if (failure >= 3) { expected[count++] = 8; }
+                if (failure >= 2) { expected[count++] = 9; }
             }
             CHECK(backend.count == count);
             for (std::size_t i = 0; i < count; ++i) { CHECK(backend.calls[i] == expected[i]); }
@@ -250,6 +292,20 @@ void checkConcurrentClose(int borrowed) {
     CHECK(nextId > id && registry.close(nextId, 2) == 0);
 }
 
+void checkFastbootDoesNotCreateAdbTransport(int borrowed) {
+    Backend backend;
+    backend.borrowed = borrowed;
+    librebug::UsbSessionRegistry registry(backend);
+    auto fastboot = spec;
+    fastboot.protocol = 3;
+    const auto id = registry.open(borrowed, fastboot, 1);
+    CHECK(id > 0 && !backend.transportCreated);
+    CHECK(registry.close(id, 1) == 0);
+    const std::array<int, 8> expected{1, 2, 3, 4, 5, 7, 8, 9};
+    CHECK(backend.count == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) { CHECK(backend.calls[i] == expected[i]); }
+}
+
 void checkDefaultAlternateDoesNotSendRequest(int borrowed) {
     Backend backend(0, 0);
     backend.borrowed = borrowed;
@@ -259,7 +315,7 @@ void checkDefaultAlternateDoesNotSendRequest(int borrowed) {
     const auto id = registry.open(borrowed, defaultAlternate, 1);
     CHECK(id > 0);
     CHECK(registry.close(id, 1) == 0);
-    const std::array<int, 7> expected{1, 2, 3, 4, 6, 7, 8};
+    const std::array<int, 8> expected{1, 2, 3, 4, 6, 7, 8, 9};
     CHECK(backend.count == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) { CHECK(backend.calls[i] == expected[i]); }
 }
@@ -274,6 +330,7 @@ int main() {
     checkLifetime(input.get());
     checkConcurrentClose(input.get());
     checkDefaultAlternateDoesNotSendRequest(input.get());
+    checkFastbootDoesNotCreateAdbTransport(input.get());
     // Real libusb must reject a non-USB descriptor while leaving its owner alive.
     const int before = fdCount();
     for (int i = 0; i < 1000; ++i) {
@@ -281,5 +338,5 @@ int main() {
         CHECK(registry.open(input.get(), spec, 1) < 0);
     }
     CHECK(fdCount() == before && fcntl(input.get(), F_GETFD) >= 0);
-    std::cout << "USB sessions passed: descriptors, 6000 fake lifetimes, 1000 real wrap failures, concurrent close\n";
+    std::cout << "USB sessions passed: descriptors, 10000 fake lifetimes, 1000 real wrap failures, concurrent close\n";
 }

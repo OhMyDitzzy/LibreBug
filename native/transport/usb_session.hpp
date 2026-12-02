@@ -21,6 +21,7 @@
 #pragma once
 
 #include "core/unique_fd.hpp"
+#include "transport/adb_usb_transport.hpp"
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -47,6 +48,11 @@ public:
     virtual int initialize(void** context) noexcept = 0;
     virtual int wrap(void* context, int fd, void** handle) noexcept = 0;
     virtual int validate(void* handle, const UsbInterfaceSpec& spec) noexcept = 0;
+    virtual int bulkOutPacketSize(void* handle, const UsbInterfaceSpec& spec,
+                                  std::uint16_t* size) noexcept = 0;
+    virtual std::unique_ptr<AdbUsbTransport> createAdbTransport(
+        void* context, void* handle, const UsbInterfaceSpec& spec,
+        std::uint16_t maxPacketSize) noexcept = 0;
     virtual int claim(void* handle, int number) noexcept = 0;
     virtual int setAlternate(void* handle, int number, int alternate) noexcept = 0;
     virtual void release(void* handle, int number) noexcept = 0;
@@ -68,6 +74,7 @@ private:
     UniqueFd fd_;
     void* context_ = nullptr;
     void* handle_ = nullptr;
+    std::unique_ptr<AdbUsbTransport> adbTransport_;
     int interface_ = -1;
     bool claimed_ = false;
 };
