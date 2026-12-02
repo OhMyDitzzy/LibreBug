@@ -38,8 +38,7 @@ internal class UsbHostController private constructor(private val context: Contex
     private val lifecycle = UsbSessionLifecycle(
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST))
     val state = lifecycle.state
-    private var attachmentCounter = 0L
-    private val attachments = mutableMapOf<String, Long>()
+    private val attachments = UsbAttachmentRegistry()
     private var permissionIntent: PendingIntent? = null
     private var closeSession: (() -> Unit)? = null
 
@@ -47,17 +46,18 @@ internal class UsbHostController private constructor(private val context: Contex
         override fun onReceive(context: Context, intent: Intent) {
             val device = deviceExtra(intent) ?: return
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
-                attachments.remove(device.deviceName)
+                attachments.detached(device.deviceName)
                 if (state.value.selected?.deviceName == device.deviceName) {
                     disconnect(context.getString(R.string.usb_detached))
                 }
             } else if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-                // A reused bus address must not inherit an earlier attachment's permission attempt.
-                if (attachments.containsKey(device.deviceName) &&
-                    state.value.selected?.deviceName == device.deviceName) {
+                // A repeated attach notification must not close the live session.
+                val attachment = attachments.attached(device.deviceName)
+                if (attachment.isNew && state.value.selected?.let {
+                        it.deviceName == device.deviceName && it.attachment != attachment.epoch
+                    } == true) {
                     disconnect(context.getString(R.string.usb_detached))
                 }
-                attachments[device.deviceName] = ++attachmentCounter
             }
             refresh()
         }
@@ -74,9 +74,9 @@ internal class UsbHostController private constructor(private val context: Contex
     fun refresh() {
         try {
             val devices = manager.deviceList.values.toList()
-            attachments.keys.retainAll(devices.map { it.deviceName }.toSet())
+            attachments.retainPresent(devices.map { it.deviceName }.toSet())
             val candidates = devices.flatMap { device ->
-                val attachment = attachments.getOrPut(device.deviceName) { ++attachmentCounter }
+                val attachment = attachments.observe(device.deviceName)
                 (0 until device.interfaceCount).mapNotNull { index ->
                     val face = device.getInterface(index)
                     val spec = UsbInterfaceSelector.select(InterfaceDescriptor(
