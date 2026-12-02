@@ -41,6 +41,7 @@ add_subdirectory(third_party)
 
 add_library(librebug_core STATIC
     core/native_runtime.cpp
+    protocol/adb_handshake.cpp
     protocol/adb_packet.cpp
     transport/usb_session.cpp)
 target_include_directories(librebug_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
