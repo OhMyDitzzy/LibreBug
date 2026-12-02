@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ditzzy.librebug.usb.UsbAttachmentRegistryTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-02T06:12:53.819Z" hostname="localhost" time="0.115">
+  <properties/>
+  <testcase name="duplicateAttachKeepsTheCurrentEpoch" classname="com.ditzzy.librebug.usb.UsbAttachmentRegistryTest" time="0.018"/>
+  <testcase name="detachAndReattachCreatesANewEpoch" classname="com.ditzzy.librebug.usb.UsbAttachmentRegistryTest" time="0.001"/>
+  <testcase name="refreshRemovesStaleNamesWithoutChangingOtherEpochs" classname="com.ditzzy.librebug.usb.UsbAttachmentRegistryTest" time="0.013"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

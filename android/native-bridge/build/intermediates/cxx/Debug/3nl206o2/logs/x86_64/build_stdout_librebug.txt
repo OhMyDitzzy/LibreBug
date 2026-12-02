@@ -1,0 +1,2 @@
+ninja: Entering directory `/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/Debug/3nl206o2/x86_64'
+ninja: no work to do.

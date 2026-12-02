@@ -1,0 +1,4 @@
+/data/data/com.termux/files/usr/bin/ninja \
+  -C \
+  /data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/Debug/3nl206o2/arm64-v8a \
+  librebug

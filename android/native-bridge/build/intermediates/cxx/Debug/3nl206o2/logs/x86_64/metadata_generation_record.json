@@ -1,0 +1,17 @@
+[
+{
+  "message": "Start JSON generation. Platform version: 24 min SDK version: x86_64",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "debug|x86_64"
+},
+{
+  "message": "JSON \u0027/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/Debug/3nl206o2/x86_64/android_gradle_build.json\u0027 was up-to-date",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "debug|x86_64"
+},
+{
+  "message": "JSON generation completed without problems",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "debug|x86_64"
+}
+]

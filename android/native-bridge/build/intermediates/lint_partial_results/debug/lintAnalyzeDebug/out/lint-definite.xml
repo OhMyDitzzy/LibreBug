@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<incidents format="6" by="lint 9.2.1" type="incidents">
+
+    <incident
+        id="UseTomlInstead"
+        severity="warning"
+        message="Use version catalog instead">
+        <fix-composite
+            description="Replace with new library catalog declaration for runner"
+            robot="true">
+            <fix-replace
+                description="Replace with runnerVersion = &quot;1.7.0&quot;..."
+                robot="true"
+                oldString="_lint_insert_begin_"
+                replacement="runnerVersion = &quot;1.7.0&quot;&#xA;"
+                priority="0">
+                <range
+                    file="$HOME/LibreBug/gradle/libs.versions.toml"
+                    startOffset="281"
+                    endOffset="281"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with runner = { module = &quot;androidx.test:runner&quot;, version.ref = &quot;runnerVersion&quot; }..."
+                robot="true"
+                oldString="_lint_insert_begin_"
+                replacement="runner = { module = &quot;androidx.test:runner&quot;, version.ref = &quot;runnerVersion&quot; }&#xA;"
+                priority="0">
+                <range
+                    file="$HOME/LibreBug/gradle/libs.versions.toml"
+                    startOffset="1113"
+                    endOffset="1113"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with libs.runner"
+                robot="true"
+                replacement="libs.runner"
+                priority="0">
+                <range
+                    file="${:native-bridge*projectDir}/build.gradle.kts"
+                    startOffset="1627"
+                    endOffset="1655"/>
+            </fix-replace>
+        </fix-composite>
+        <location
+            file="${:native-bridge*projectDir}/build.gradle.kts"
+            line="57"
+            column="31"
+            startOffset="1627"
+            endLine="57"
+            endColumn="59"
+            endOffset="1655"/>
+    </incident>
+
+    <incident
+        id="UseTomlInstead"
+        severity="warning"
+        message="Use version catalog instead">
+        <fix-composite
+            description="Replace with new library catalog declaration for junit-junit2"
+            robot="true">
+            <fix-replace
+                description="Replace with junitJunit = &quot;4.13.2&quot;..."
+                robot="true"
+                oldString="_lint_insert_begin_"
+                replacement="junitJunit = &quot;4.13.2&quot;&#xA;"
+                priority="0">
+                <range
+                    file="$HOME/LibreBug/gradle/libs.versions.toml"
+                    startOffset="25"
+                    endOffset="25"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with junit-junit2 = { module = &quot;junit:junit&quot;, version.ref = &quot;junitJunit&quot; }..."
+                robot="true"
+                oldString="_lint_insert_begin_"
+                replacement="junit-junit2 = { module = &quot;junit:junit&quot;, version.ref = &quot;junitJunit&quot; }&#xA;"
+                priority="0">
+                <range
+                    file="$HOME/LibreBug/gradle/libs.versions.toml"
+                    startOffset="1113"
+                    endOffset="1113"/>
+            </fix-replace>
+            <fix-replace
+                description="Replace with libs.junit.junit2"
+                robot="true"
+                replacement="libs.junit.junit2"
+                priority="0">
+                <range
+                    file="${:native-bridge*projectDir}/build.gradle.kts"
+                    startOffset="1687"
+                    endOffset="1707"/>
+            </fix-replace>
+        </fix-composite>
+        <location
+            file="${:native-bridge*projectDir}/build.gradle.kts"
+            line="58"
+            column="31"
+            startOffset="1687"
+            endLine="58"
+            endColumn="51"
+            endOffset="1707"/>
+    </incident>
+
+</incidents>

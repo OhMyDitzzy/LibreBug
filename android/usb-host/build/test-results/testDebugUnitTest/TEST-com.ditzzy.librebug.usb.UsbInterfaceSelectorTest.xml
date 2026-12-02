@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ditzzy.librebug.usb.UsbInterfaceSelectorTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-02T06:12:53.961Z" hostname="localhost" time="0.389">
+  <properties/>
+  <testcase name="rejectsUnsupportedClassSubclassProtocolAndIdentifiers" classname="com.ditzzy.librebug.usb.UsbInterfaceSelectorTest" time="0.346"/>
+  <testcase name="preservesInterfaceNumberAlternateAndEndpointDirections" classname="com.ditzzy.librebug.usb.UsbInterfaceSelectorTest" time="0.002"/>
+  <testcase name="rejectsMalformedAndAmbiguousEndpoints" classname="com.ditzzy.librebug.usb.UsbInterfaceSelectorTest" time="0.005"/>
+  <testcase name="ignoresUnrelatedInterfacesOnCompositeDevices" classname="com.ditzzy.librebug.usb.UsbInterfaceSelectorTest" time="0.021"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

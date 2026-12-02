@@ -1,0 +1,57 @@
+[
+{
+  "message": "Start JSON generation. Platform version: 24 min SDK version: x86_64",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "rebuilding JSON /data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64/android_gradle_build.json due to:",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "- no fingerprint file, will remove stale configuration folder",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "removing stale contents from \u0027/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64\u0027",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "created folder \u0027/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64\u0027",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "executing cmake /data/data/com.termux/files/usr/bin/cmake \\\n  -H/data/data/com.termux/files/home/LibreBug/native \\\n  -DCMAKE_SYSTEM_NAME\u003dAndroid \\\n  -DCMAKE_EXPORT_COMPILE_COMMANDS\u003dON \\\n  -DCMAKE_SYSTEM_VERSION\u003d24 \\\n  -DANDROID_PLATFORM\u003dandroid-24 \\\n  -DANDROID_ABI\u003dx86_64 \\\n  -DCMAKE_ANDROID_ARCH_ABI\u003dx86_64 \\\n  -DANDROID_NDK\u003d/data/data/com.termux/files/home/android-sdk/ndk/29.0.14206865 \\\n  -DCMAKE_ANDROID_NDK\u003d/data/data/com.termux/files/home/android-sdk/ndk/29.0.14206865 \\\n  -DCMAKE_TOOLCHAIN_FILE\u003d/data/data/com.termux/files/home/android-sdk/ndk/29.0.14206865/build/cmake/android.toolchain.cmake \\\n  -DCMAKE_MAKE_PROGRAM\u003d/data/data/com.termux/files/usr/bin/ninja \\\n  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY\u003d/data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/cxx/RelWithDebInfo/6d702n4n/obj/x86_64 \\\n  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY\u003d/data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/cxx/RelWithDebInfo/6d702n4n/obj/x86_64 \\\n  -DCMAKE_BUILD_TYPE\u003dRelWithDebInfo \\\n  -B/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64 \\\n  -GNinja \\\n  -DANDROID_STL\u003dc++_static\n",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "/data/data/com.termux/files/usr/bin/cmake \\\n  -H/data/data/com.termux/files/home/LibreBug/native \\\n  -DCMAKE_SYSTEM_NAME\u003dAndroid \\\n  -DCMAKE_EXPORT_COMPILE_COMMANDS\u003dON \\\n  -DCMAKE_SYSTEM_VERSION\u003d24 \\\n  -DANDROID_PLATFORM\u003dandroid-24 \\\n  -DANDROID_ABI\u003dx86_64 \\\n  -DCMAKE_ANDROID_ARCH_ABI\u003dx86_64 \\\n  -DANDROID_NDK\u003d/data/data/com.termux/files/home/android-sdk/ndk/29.0.14206865 \\\n  -DCMAKE_ANDROID_NDK\u003d/data/data/com.termux/files/home/android-sdk/ndk/29.0.14206865 \\\n  -DCMAKE_TOOLCHAIN_FILE\u003d/data/data/com.termux/files/home/android-sdk/ndk/29.0.14206865/build/cmake/android.toolchain.cmake \\\n  -DCMAKE_MAKE_PROGRAM\u003d/data/data/com.termux/files/usr/bin/ninja \\\n  -DCMAKE_LIBRARY_OUTPUT_DIRECTORY\u003d/data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/cxx/RelWithDebInfo/6d702n4n/obj/x86_64 \\\n  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY\u003d/data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/cxx/RelWithDebInfo/6d702n4n/obj/x86_64 \\\n  -DCMAKE_BUILD_TYPE\u003dRelWithDebInfo \\\n  -B/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64 \\\n  -GNinja \\\n  -DANDROID_STL\u003dc++_static\n",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "Received process result: 0",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "Exiting generation of /data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64/compile_commands.json.bin normally",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "done executing cmake",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+},
+{
+  "message": "JSON generation completed without problems",
+  "file": "/data/data/com.termux/files/home/LibreBug/native/CMakeLists.txt",
+  "tag": "release|x86_64"
+}
+]

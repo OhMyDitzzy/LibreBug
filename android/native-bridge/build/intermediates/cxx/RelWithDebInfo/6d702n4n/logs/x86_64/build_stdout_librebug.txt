@@ -1,0 +1,18 @@
+ninja: Entering directory `/data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/x86_64'
+[1/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/hotplug.c.o
+[2/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/core.c.o
+[3/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/descriptor.c.o
+[4/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/strerror.c.o
+[5/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/sync.c.o
+[6/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/io.c.o
+[7/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/os/events_posix.c.o
+[8/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/os/linux_netlink.c.o
+[9/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/os/threads_posix.c.o
+[10/17] Building CXX object CMakeFiles/librebug_core.dir/core/native_runtime.cpp.o
+[11/17] Building C object third_party/CMakeFiles/librebug_usb.dir/libusb/libusb/os/linux_usbfs.c.o
+[12/17] Linking C static library third_party/liblibrebug_usb.a
+[13/17] Building CXX object CMakeFiles/librebug_core.dir/transport/usb_session.cpp.o
+[14/17] Building CXX object CMakeFiles/librebug.dir/jni/android/native_bridge.cpp.o
+[15/17] Building CXX object CMakeFiles/librebug_core.dir/protocol/adb_packet.cpp.o
+[16/17] Linking CXX static library liblibrebug_core.a
+[17/17] Linking CXX shared library /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/cxx/RelWithDebInfo/6d702n4n/obj/x86_64/liblibrebug.so

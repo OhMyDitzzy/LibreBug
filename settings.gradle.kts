@@ -21,4 +21,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LibreBug"
-include(":app")
+include(":app", ":usb-host", ":native-bridge")
+project(":usb-host").projectDir = file("android/usb-host")
+project(":native-bridge").projectDir = file("android/native-bridge")

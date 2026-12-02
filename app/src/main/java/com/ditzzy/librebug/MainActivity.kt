@@ -52,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.ui.theme.LibreBugTheme
+import com.ditzzy.librebug.usbhost.R as UsbR
 import com.ditzzy.librebug.usb.UsbCandidate
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbPhase
@@ -105,16 +106,16 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item {
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
-                Text(stringResource(R.string.usb_screen_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(UsbR.string.usb_screen_title), style = MaterialTheme.typography.titleMedium)
             }
             item {
                 Text(stringResource(when (state.phase) {
-                    UsbPhase.IDLE -> R.string.usb_choose_device
-                    UsbPhase.PERMISSION -> R.string.usb_waiting_permission
-                    UsbPhase.OPENING -> R.string.usb_opening
-                    UsbPhase.CONNECTED -> R.string.usb_connection_open
-                    UsbPhase.CLOSING -> R.string.usb_closing
-                    UsbPhase.ERROR -> R.string.usb_connection_failed
+                    UsbPhase.IDLE -> UsbR.string.usb_choose_device
+                    UsbPhase.PERMISSION -> UsbR.string.usb_waiting_permission
+                    UsbPhase.OPENING -> UsbR.string.usb_opening
+                    UsbPhase.CONNECTED -> UsbR.string.usb_connection_open
+                    UsbPhase.CLOSING -> UsbR.string.usb_closing
+                    UsbPhase.ERROR -> UsbR.string.usb_connection_failed
                 }), style = MaterialTheme.typography.titleMedium)
                 state.message?.let { Text(it) }
                 state.selected?.let { Text("${it.label} · ${it.spec.protocol.label}") }
@@ -123,23 +124,23 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                 }
                 if (state.phase == UsbPhase.CONNECTED) {
                     val status = when (state.selected?.spec?.protocol) {
-                        UsbProtocol.ADB -> R.string.usb_adb_handshake_not_started
-                        UsbProtocol.FASTBOOT -> R.string.usb_fastboot_transport_only
-                        null -> R.string.usb_transport_only
+                        UsbProtocol.ADB -> UsbR.string.usb_adb_handshake_not_started
+                        UsbProtocol.FASTBOOT -> UsbR.string.usb_fastboot_transport_only
+                        null -> UsbR.string.usb_transport_only
                     }
                     Text(stringResource(status))
                 }
                 if (state.busy && state.phase != UsbPhase.CLOSING) {
                     OutlinedButton(onClick = { controller.disconnect() }) {
                         Text(stringResource(if (state.phase == UsbPhase.CONNECTED)
-                            R.string.usb_disconnect else R.string.usb_cancel))
+                            UsbR.string.usb_disconnect else UsbR.string.usb_cancel))
                     }
                 }
             }
             if (!state.hostSupported) {
-                item { Text(stringResource(R.string.usb_host_unavailable)) }
+                item { Text(stringResource(UsbR.string.usb_host_unavailable)) }
             } else if (state.devices.isEmpty()) {
-                item { Text(stringResource(R.string.usb_no_devices)) }
+                item { Text(stringResource(UsbR.string.usb_no_devices)) }
             }
             items(state.devices, key = { it.key }) { candidate ->
                 Card(Modifier.fillMaxWidth()) {
@@ -149,12 +150,12 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                         Text(String.format(Locale.ROOT, "%04X:%04X · Interface %d · Alt %d",
                             candidate.vendorId, candidate.productId, candidate.spec.number, candidate.spec.alternate))
                         Button(onClick = { connect(candidate) }, enabled = state.canConnect) {
-                            Text(stringResource(R.string.usb_connect))
+                            Text(stringResource(UsbR.string.usb_connect))
                         }
                     }
                 }
             }
-            item { OutlinedButton(onClick = controller::refresh) { Text(stringResource(R.string.usb_refresh)) } }
+            item { OutlinedButton(onClick = controller::refresh) { Text(stringResource(UsbR.string.usb_refresh)) } }
         }
     }
 }
