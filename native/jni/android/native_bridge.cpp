@@ -23,6 +23,7 @@
 #include "transport/usb_session.hpp"
 
 #include <libusb.h>
+#include <cstdio>
 #include <limits>
 #include <new>
 #include <utility>
@@ -116,6 +117,59 @@ jint adbHandshakeStatus(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
     }
 }
 
+const char* handshakeErrorName(librebug::AdbHandshakeError error) noexcept {
+    switch (error) {
+        case librebug::AdbHandshakeError::None: return "none";
+        case librebug::AdbHandshakeError::InvalidArgument: return "invalid_argument";
+        case librebug::AdbHandshakeError::InvalidState: return "invalid_state";
+        case librebug::AdbHandshakeError::InvalidMessage: return "invalid_message";
+        case librebug::AdbHandshakeError::UnsupportedPeer: return "unsupported_peer";
+        case librebug::AdbHandshakeError::IdentityFailure: return "identity_failure";
+    }
+    return "unknown";
+}
+
+const char* streamErrorName(librebug::AdbStreamError error) noexcept {
+    switch (error) {
+        case librebug::AdbStreamError::None: return "none";
+        case librebug::AdbStreamError::InvalidArgument: return "invalid_argument";
+        case librebug::AdbStreamError::AllocationFailure: return "allocation_failure";
+        case librebug::AdbStreamError::EndOfStream: return "end_of_stream";
+        case librebug::AdbStreamError::TruncatedHeader: return "truncated_header";
+        case librebug::AdbStreamError::TruncatedPayload: return "truncated_payload";
+        case librebug::AdbStreamError::Detached: return "detached";
+        case librebug::AdbStreamError::Timeout: return "timeout";
+        case librebug::AdbStreamError::Cancelled: return "cancelled";
+        case librebug::AdbStreamError::TransportError: return "transport_error";
+        case librebug::AdbStreamError::PayloadTooLarge: return "payload_too_large";
+        case librebug::AdbStreamError::PacketError: return "packet_error";
+    }
+    return "unknown";
+}
+
+jstring adbHandshakeFailureDetails(JNIEnv* env, jobject, jlong id,
+                                   jlong generation) noexcept {
+    try {
+        const auto snapshot = librebug::usbSessions().adbHandshakeSnapshot(id, generation);
+        if (snapshot.status != librebug::AdbHandshakeWorkerStatus::Failed) {
+            return env->NewStringUTF("not_failed");
+        }
+        if (snapshot.handshakeError == librebug::AdbHandshakeError::None &&
+            snapshot.streamError == librebug::AdbStreamError::None) {
+            return env->NewStringUTF("failure_details=unavailable");
+        }
+        char details[96];
+        const int length = std::snprintf(details, sizeof(details), "handshake=%s stream=%s",
+            handshakeErrorName(snapshot.handshakeError), streamErrorName(snapshot.streamError));
+        if (length < 0 || static_cast<std::size_t>(length) >= sizeof(details)) {
+            return env->NewStringUTF("failure_details=unavailable");
+        }
+        return env->NewStringUTF(details);
+    } catch (...) {
+        return env->NewStringUTF("failure_details=unavailable");
+    }
+}
+
 jint checkRuntime(JNIEnv*, jobject) noexcept {
     return librebug::checkUsbRuntime();
 }
@@ -144,10 +198,11 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeStartAdbHandshake", "(JJ[B)I", reinterpret_cast<void*>(startAdbHandshake)},
         {"nativeCancelAdbHandshake", "(JJ)I", reinterpret_cast<void*>(cancelAdbHandshake)},
         {"nativeAdbHandshakeStatus", "(JJ)I", reinterpret_cast<void*>(adbHandshakeStatus)},
+        {"nativeAdbHandshakeFailureDetails", "(JJ)Ljava/lang/String;", reinterpret_cast<void*>(adbHandshakeFailureDetails)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},
         {"nativeUsbVersion", "()Ljava/lang/String;", reinterpret_cast<void*>(usbVersion)},
     };
-    const jint result = env->RegisterNatives(bridge, methods, 8);
+    const jint result = env->RegisterNatives(bridge, methods, 9);
     env->DeleteLocalRef(bridge);
     return result == JNI_OK ? JNI_VERSION_1_6 : JNI_ERR;
 }

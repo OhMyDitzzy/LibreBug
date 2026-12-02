@@ -83,6 +83,8 @@ class UsbSessionService : Service() {
                 }
                 else -> {
                     controller.adbHandshake(current.generation, AdbHandshakePhase.FAILED)
+                    val details = NativeUsbSession.adbHandshakeFailureDetails(current.id, current.generation)
+                    Log.e(TAG, "ADB handshake failed generation=${current.generation} details=$details")
                     notifyHandshake(HANDSHAKE_FAILED, getString(R.string.usb_adb_handshake_failed))
                     pollingLease = null
                 }

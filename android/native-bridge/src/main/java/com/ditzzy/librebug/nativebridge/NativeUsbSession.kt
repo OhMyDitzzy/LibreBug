@@ -37,4 +37,7 @@ object NativeUsbSession {
 
     fun adbHandshakeStatus(id: Long, generation: Long): Int =
         NativeBridge.adbHandshakeStatus(id, generation)
+
+    fun adbHandshakeFailureDetails(id: Long, generation: Long): String =
+        NativeBridge.adbHandshakeFailureDetails(id, generation)
 }

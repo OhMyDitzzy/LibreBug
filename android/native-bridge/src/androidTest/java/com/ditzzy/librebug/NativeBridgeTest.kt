@@ -57,6 +57,8 @@ class NativeBridgeTest {
         try {
             assertFalse(identity.isEmpty())
             assertEquals(-5, NativeBridge.startAdbHandshake(Long.MAX_VALUE, 1, identity))
+            assertEquals("failure_details=unavailable",
+                NativeBridge.adbHandshakeFailureDetails(Long.MAX_VALUE, 1))
         } finally {
             Arrays.fill(identity, 0)
         }

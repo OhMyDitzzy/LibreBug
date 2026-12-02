@@ -92,8 +92,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Compile Android instrumentation test sources
+      - name: Build Android instrumentation test APKs
         run: |
           ./gradlew --no-daemon --max-workers=2 --console=plain \
-            :usb-host:compileDebugAndroidTestSources \
-            :native-bridge:compileDebugAndroidTestSources
+            :usb-host:assembleDebugAndroidTest \
+            :native-bridge:assembleDebugAndroidTest
+
+      - name: Upload USB host instrumentation APK
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: usb-host-androidTest.apk
+          path: android/usb-host/build/outputs/apk/androidTest/debug/usb-host-debug-androidTest.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload native bridge instrumentation APK
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-bridge-androidTest.apk
+          path: android/native-bridge/build/outputs/apk/androidTest/debug/native-bridge-debug-androidTest.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
