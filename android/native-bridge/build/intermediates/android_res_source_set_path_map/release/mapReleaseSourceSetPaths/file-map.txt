@@ -1,9 +1,0 @@
-com.ditzzy.librebug.nativebridge.native-bridge-pngs-0 /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/generated/res/pngs/release
-com.ditzzy.librebug.nativebridge.native-bridge-updated_navigation_xml-1 /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/generated/updated_navigation_xml/release
-com.ditzzy.librebug.nativebridge.native-bridge-mergeReleaseResources-2 /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
-com.ditzzy.librebug.nativebridge.native-bridge-mergeReleaseResources-3 /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
-com.ditzzy.librebug.nativebridge.native-bridge-release-4 /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/merged_res/release/mergeReleaseResources
-com.ditzzy.librebug.nativebridge.native-bridge-release-5 /data/data/com.termux/files/home/LibreBug/android/native-bridge/build/intermediates/packaged_res/release/packageReleaseResources
-com.ditzzy.librebug.nativebridge.native-bridge-main-6 /data/data/com.termux/files/home/LibreBug/android/native-bridge/src/main/res
-com.ditzzy.librebug.nativebridge.native-bridge-release-7 /data/data/com.termux/files/home/LibreBug/android/native-bridge/src/release/res
-gradleHome-0 /data/data/com.termux/files/home/.gradle

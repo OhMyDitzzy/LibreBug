@@ -1,4 +1,0 @@
-/data/data/com.termux/files/usr/bin/ninja \
-  -C \
-  /data/data/com.termux/files/home/LibreBug/android/native-bridge/.cxx/RelWithDebInfo/6d702n4n/armeabi-v7a \
-  librebug

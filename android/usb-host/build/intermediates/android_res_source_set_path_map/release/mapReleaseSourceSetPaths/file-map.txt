@@ -1,9 +1,0 @@
-com.ditzzy.librebug.usbhost.usb-host-pngs-0 /data/data/com.termux/files/home/LibreBug/android/usb-host/build/generated/res/pngs/release
-com.ditzzy.librebug.usbhost.usb-host-updated_navigation_xml-1 /data/data/com.termux/files/home/LibreBug/android/usb-host/build/generated/updated_navigation_xml/release
-com.ditzzy.librebug.usbhost.usb-host-mergeReleaseResources-2 /data/data/com.termux/files/home/LibreBug/android/usb-host/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
-com.ditzzy.librebug.usbhost.usb-host-mergeReleaseResources-3 /data/data/com.termux/files/home/LibreBug/android/usb-host/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
-com.ditzzy.librebug.usbhost.usb-host-release-4 /data/data/com.termux/files/home/LibreBug/android/usb-host/build/intermediates/merged_res/release/mergeReleaseResources
-com.ditzzy.librebug.usbhost.usb-host-release-5 /data/data/com.termux/files/home/LibreBug/android/usb-host/build/intermediates/packaged_res/release/packageReleaseResources
-com.ditzzy.librebug.usbhost.usb-host-main-6 /data/data/com.termux/files/home/LibreBug/android/usb-host/src/main/res
-com.ditzzy.librebug.usbhost.usb-host-release-7 /data/data/com.termux/files/home/LibreBug/android/usb-host/src/release/res
-gradleHome-0 /data/data/com.termux/files/home/.gradle
