@@ -52,9 +52,6 @@ AdbStreamError readExact(AdbByteTransport& transport, std::uint8_t* destination,
             return AdbStreamError::TransportError;
         }
         offset += actual;
-        if (offset == length) {
-            return AdbStreamError::None;
-        }
         if (status == AdbIoStatus::Ok) {
             if (actual == 0) {
                 return AdbStreamError::TransportError;
@@ -62,9 +59,8 @@ AdbStreamError readExact(AdbByteTransport& transport, std::uint8_t* destination,
             continue;
         }
         if (status == AdbIoStatus::Eof) {
-            return offset == 0 ? AdbStreamError::EndOfStream
-                               : (header ? AdbStreamError::TruncatedHeader
-                                         : AdbStreamError::TruncatedPayload);
+            if (header && offset == 0) { return AdbStreamError::EndOfStream; }
+            return header ? AdbStreamError::TruncatedHeader : AdbStreamError::TruncatedPayload;
         }
         return mapIoStatus(status);
     }
@@ -81,9 +77,6 @@ AdbStreamError writeAll(AdbByteTransport& transport, const std::uint8_t* source,
             return AdbStreamError::TransportError;
         }
         offset += actual;
-        if (offset == length) {
-            return AdbStreamError::None;
-        }
         if (status == AdbIoStatus::Ok) {
             if (actual == 0) {
                 return AdbStreamError::TransportError;

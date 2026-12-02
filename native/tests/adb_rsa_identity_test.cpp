@@ -19,22 +19,27 @@
  */
 
 #include "protocol/adb_rsa_identity.hpp"
+#include "fixtures/adb_auth_known_answer.hpp"
 
 #include <openssl/base64.h>
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
 #include <openssl/nid.h>
 #include <openssl/rsa.h>
+#include <openssl/sha.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <vector>
 
 namespace {
+
+#include "fixtures/aosp_android_pubkey.inc"
 
 #define CHECK(condition) do { if (!(condition)) { \
     std::cerr << "Check failed at " << __LINE__ << ": " #condition "\n"; std::abort(); \
@@ -42,6 +47,58 @@ namespace {
 
 using librebug::AdbIdentityResult;
 using librebug::AdbRsaIdentity;
+
+void testAospPublicKeyKnownAnswer() {
+    std::array<std::uint8_t, 256> modulusBytes{};
+    std::reverse_copy(kAospAndroidPublicKey + 8, kAospAndroidPublicKey + 264,
+                       modulusBytes.begin());
+    BIGNUM* modulus = BN_bin2bn(modulusBytes.data(), modulusBytes.size(), nullptr);
+    BIGNUM* exponent = BN_new();
+    std::unique_ptr<RSA, decltype(&RSA_free)> publicKey(RSA_new(), RSA_free);
+    CHECK(modulus != nullptr && exponent != nullptr && publicKey != nullptr);
+    CHECK(BN_set_word(exponent, 65537) == 1);
+    CHECK(RSA_set0_key(publicKey.get(), modulus, exponent, nullptr) == 1);
+
+    std::array<std::uint8_t, librebug::kAdbAndroidPublicKeySize> actual{};
+    CHECK(librebug::encodeAdbAndroidPublicKey(publicKey.get(), &actual));
+    CHECK(std::equal(actual.begin(), actual.end(), std::begin(kAospAndroidPublicKey)));
+    CHECK(!librebug::encodeAdbAndroidPublicKey(nullptr, &actual));
+    CHECK(!librebug::encodeAdbAndroidPublicKey(publicKey.get(), nullptr));
+    std::unique_ptr<RSA, decltype(&RSA_free)> emptyKey(RSA_new(), RSA_free);
+    CHECK(emptyKey != nullptr);
+    CHECK(!librebug::encodeAdbAndroidPublicKey(emptyKey.get(), &actual));
+    CHECK(BN_set_word(exponent, 3) == 1);
+    CHECK(!librebug::encodeAdbAndroidPublicKey(publicKey.get(), &actual));
+}
+
+void testRawTokenKnownAnswer() {
+    using namespace librebug::test;
+    auto identity = AdbRsaIdentity::importPkcs8(kAuthPkcs8, sizeof(kAuthPkcs8));
+    CHECK(identity != nullptr);
+    std::vector<std::uint8_t> actual;
+    CHECK(identity->signToken(kAuthToken, sizeof(kAuthToken), &actual) == AdbIdentityResult::Success);
+    CHECK(actual.size() == sizeof(kAuthSignature));
+    CHECK(std::equal(actual.begin(), actual.end(), std::begin(kAuthSignature)));
+
+    std::array<std::uint8_t, SHA_DIGEST_LENGTH> rehashedToken{};
+    CHECK(SHA1(kAuthToken, sizeof(kAuthToken), rehashedToken.data()) != nullptr);
+    std::vector<std::uint8_t> rehashedSignature;
+    CHECK(identity->signToken(rehashedToken.data(), rehashedToken.size(), &rehashedSignature) ==
+          AdbIdentityResult::Success);
+    CHECK(rehashedSignature != actual);
+
+    std::vector<std::uint8_t> publicKey;
+    CHECK(identity->publicKey(&publicKey));
+    constexpr char comment[] = " librebug@android";
+    constexpr std::size_t base64Length = 4 * ((librebug::kAdbAndroidPublicKeySize + 2) / 3);
+    CHECK(publicKey.size() == base64Length + sizeof(comment));
+    CHECK(std::equal(std::begin(comment), std::end(comment), publicKey.begin() + base64Length));
+    CHECK(std::find(publicKey.begin(), publicKey.end() - 1, 0) == publicKey.end() - 1);
+
+    auto trailingData = std::vector<std::uint8_t>(std::begin(kAuthPkcs8), std::end(kAuthPkcs8));
+    trailingData.push_back(0);
+    CHECK(AdbRsaIdentity::importPkcs8(trailingData.data(), trailingData.size()) == nullptr);
+}
 
 std::uint32_t readLe32(const std::uint8_t* data) noexcept {
     return static_cast<std::uint32_t>(data[0]) |
@@ -142,7 +199,9 @@ void testAndroidPublicKeyEncoding() {
 }
 
 int main() {
+    testAospPublicKeyKnownAnswer();
+    testRawTokenKnownAnswer();
     testSignatureAndPkcs8RoundTrip();
     testAndroidPublicKeyEncoding();
-    std::cout << "ADB RSA identity tests passed: raw token signing, PKCS#8 and Android public key encoding\n";
+    std::cout << "ADB RSA identity passed: AOSP public key and OpenSSL raw-token known answers, PKCS#8\n";
 }

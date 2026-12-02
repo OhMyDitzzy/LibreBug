@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "references": [
+    {
+      "name": "AOSP android_pubkey known answer",
+      "repository": "https://android.googlesource.com/platform/system/core",
+      "revision": "68be0c2c0006a0740d0b1809abe4717308f90d15",
+      "source_file": "libcrypto_utils/tests/android_pubkey_test.cpp",
+      "source_sha256": "1feb49ae6477942b3225f7ab4f4fa673ea31da04724a5cc6cf9c5be542e84fdb",
+      "license": "Apache-2.0",
+      "fixture": "aosp_android_pubkey.inc",
+      "changes": [
+        "Only kKey2048 retained; declaration renamed with explicit std::uint8_t and size."
+      ]
+    },
+    {
+      "name": "ADB raw-token signing reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "source_file": "client/auth.cpp",
+      "source_sha256": "5b2f701667f1000b71b6d1d0c51b2a0cab8eda13ba079b566841d76cd17ff0d1",
+      "fixture": "adb_auth_known_answer.hpp",
+      "generator": "OpenSSL 3.6.5 RSA_generate_key_ex/RSA_sign(NID_sha1); generated data, no AOSP code copied."
+    }
+  ],
+  "files": {
+    "LICENSE-Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "adb_auth_known_answer.hpp": "d005d91533ff7ab549f15092a426b46c5fca1ca903dc595e4a36da28b7283b91",
+    "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b"
+  }
+}

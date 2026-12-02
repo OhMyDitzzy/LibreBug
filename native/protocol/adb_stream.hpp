@@ -40,7 +40,8 @@ public:
     virtual ~AdbByteTransport() = default;
 
     // Implementations may return a short transfer. The bytes reported in actualLength
-    // are consumed even when the status is not Ok.
+    // are consumed even when the status is not Ok. A failure remains terminal when
+    // actualLength equals requested; callers must not retry that operation.
     virtual AdbIoStatus read(std::uint8_t* destination, std::size_t requested,
                              std::size_t* actualLength) noexcept = 0;
     virtual AdbIoStatus write(const std::uint8_t* source, std::size_t requested,

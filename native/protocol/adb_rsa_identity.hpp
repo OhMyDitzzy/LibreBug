@@ -22,6 +22,7 @@
 
 #include "protocol/adb_handshake.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -30,6 +31,12 @@
 struct rsa_st;
 
 namespace librebug {
+
+constexpr std::size_t kAdbAndroidPublicKeySize = 524;
+
+// Encode Android's wire format from public RSA-2048/e=65537 components.
+bool encodeAdbAndroidPublicKey(const rsa_st* key,
+    std::array<std::uint8_t, kAdbAndroidPublicKeySize>* output) noexcept;
 
 class AdbRsaIdentity final : public AdbHostIdentity {
 public:

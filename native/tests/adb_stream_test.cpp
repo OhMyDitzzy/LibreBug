@@ -49,6 +49,8 @@ public:
     std::size_t readFailureAfter = static_cast<std::size_t>(-1);
     std::size_t writeFailureAfter = static_cast<std::size_t>(-1);
 
+    std::size_t bytesRead() const noexcept { return readOffset; }
+
     AdbIoStatus read(std::uint8_t* destination, std::size_t requested,
                      std::size_t* actualLength) noexcept override {
         if (actualLength == nullptr || destination == nullptr || requested == 0) {
@@ -214,11 +216,74 @@ void testPacketValidationAndBounds() {
     CHECK(output.header.command == AdbCommand::Okay && output.payload.empty());
 }
 
+void testFailureWithCompleteTransfer() {
+    const auto packet = samplePacket();
+    std::vector<std::uint8_t> encoded;
+    CHECK(librebug::encodeAdbPacket(packet, true, &encoded) == librebug::AdbPacketError::None);
+
+    struct Failure {
+        AdbIoStatus status;
+        AdbStreamError expected;
+    };
+    const Failure failures[] = {
+        {AdbIoStatus::Timeout, AdbStreamError::Timeout},
+        {AdbIoStatus::Cancelled, AdbStreamError::Cancelled},
+        {AdbIoStatus::Error, AdbStreamError::TransportError},
+        {AdbIoStatus::Eof, AdbStreamError::EndOfStream},
+    };
+    for (const auto& failure : failures) {
+        for (const auto boundary : {librebug::kAdbHeaderSize, encoded.size()}) {
+            FakeTransport reader;
+            reader.input = encoded;
+            reader.readFailure = failure.status;
+            reader.readFailureAfter = boundary;
+            AdbPacket output = packet;
+            const auto expected = failure.status != AdbIoStatus::Eof ? failure.expected
+                : (boundary == librebug::kAdbHeaderSize ? AdbStreamError::TruncatedHeader
+                                                        : AdbStreamError::TruncatedPayload);
+            CHECK(librebug::readAdbPacket(reader, true, librebug::kAdbMaxPayload, &output) == expected);
+            CHECK(reader.bytesRead() == boundary);
+            CHECK(output.payload.empty());
+        }
+
+        FakeTransport writer;
+        writer.writeFailure = failure.status;
+        writer.writeFailureAfter = encoded.size();
+        CHECK(librebug::writeAdbPacket(writer, packet, true) == failure.expected);
+        CHECK(writer.output == encoded);
+    }
+}
+
+void testMissingPayloadAndZeroProgress() {
+    const auto packet = samplePacket();
+    std::vector<std::uint8_t> encoded;
+    CHECK(librebug::encodeAdbPacket(packet, true, &encoded) == librebug::AdbPacketError::None);
+    FakeTransport missingPayload;
+    missingPayload.input.assign(encoded.begin(), encoded.begin() + librebug::kAdbHeaderSize);
+    AdbPacket output;
+    CHECK(librebug::readAdbPacket(missingPayload, true, librebug::kAdbMaxPayload, &output) ==
+          AdbStreamError::TruncatedPayload);
+
+    FakeTransport stalledReader;
+    stalledReader.input = encoded;
+    stalledReader.readChunks = {0};
+    CHECK(librebug::readAdbPacket(stalledReader, true, librebug::kAdbMaxPayload, &output) ==
+          AdbStreamError::TransportError);
+    CHECK(stalledReader.bytesRead() == 0);
+
+    FakeTransport stalledWriter;
+    stalledWriter.writeChunks = {0};
+    CHECK(librebug::writeAdbPacket(stalledWriter, packet, true) == AdbStreamError::TransportError);
+    CHECK(stalledWriter.output.empty());
+}
+
 }
 
 int main() {
     testPartialReadAndWrite();
     testTruncationAndTransportErrors();
     testPacketValidationAndBounds();
-    std::cout << "ADB stream passed: partial I/O, truncation, transport errors and bounds\n";
+    testFailureWithCompleteTransfer();
+    testMissingPayloadAndZeroProgress();
+    std::cout << "ADB stream passed: partial I/O, terminal errors, truncation, no progress and bounds\n";
 }

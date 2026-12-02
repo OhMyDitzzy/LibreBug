@@ -18,6 +18,23 @@ You should have received a copy of the GNU General Public License
 along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
 ]]
 
+# Known answers must stay tied to the reviewed upstream and generated fixtures.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/upstream.lock.json" fixture_lock)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/upstream.lock.json")
+string(JSON fixture_count LENGTH "${fixture_lock}" files)
+math(EXPR last_fixture "${fixture_count} - 1")
+foreach(index RANGE 0 ${last_fixture})
+    string(JSON path MEMBER "${fixture_lock}" files ${index})
+    string(JSON expected GET "${fixture_lock}" files "${path}")
+    set(fixture_path "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${path}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${fixture_path}")
+    file(SHA256 "${fixture_path}" actual)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "Test fixture checksum mismatch: ${path}")
+    endif()
+endforeach()
+
 add_executable(librebug_runtime_test runtime_test.cpp)
 target_link_libraries(librebug_runtime_test PRIVATE librebug_core)
 target_compile_options(librebug_runtime_test PRIVATE -Wall -Wextra -Wpedantic -Werror)

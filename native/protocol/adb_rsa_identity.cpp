@@ -37,7 +37,7 @@ namespace librebug {
 namespace {
 
 constexpr std::size_t kRsaBytes = 256;
-constexpr std::size_t kAndroidPublicKeyBytes = 8 + 2 * kRsaBytes + 4;
+constexpr std::size_t kAndroidPublicKeyBytes = kAdbAndroidPublicKeySize;
 constexpr std::size_t kMaximumPkcs8Bytes = 16 * 1024;
 constexpr std::uint32_t kRsaExponent = 65537;
 
@@ -65,11 +65,13 @@ bool validRsaKey(const RSA* key) noexcept {
 
 bool encodeAndroidPublicKey(const RSA* key,
                             std::array<std::uint8_t, kAndroidPublicKeyBytes>* output) noexcept {
-    if (output == nullptr || !validRsaKey(key)) { return false; }
+    if (output == nullptr || key == nullptr) { return false; }
     const BIGNUM* modulus = nullptr;
     const BIGNUM* exponent = nullptr;
     RSA_get0_key(key, &modulus, &exponent, nullptr);
-    if (BN_is_word(exponent, kRsaExponent) != 1) { return false; }
+    if (modulus == nullptr || exponent == nullptr || BN_num_bits(modulus) != 2048 ||
+        BN_is_negative(modulus) || !BN_is_odd(modulus) ||
+        BN_is_word(exponent, kRsaExponent) != 1) { return false; }
 
     std::array<std::uint8_t, kRsaBytes> bigEndian{};
     if (BN_bn2bin_padded(bigEndian.data(), bigEndian.size(), modulus) != 1) { return false; }
@@ -120,6 +122,11 @@ void cleanse(std::vector<std::uint8_t>* data) noexcept {
     data->clear();
 }
 
+}
+
+bool encodeAdbAndroidPublicKey(const rsa_st* key,
+    std::array<std::uint8_t, kAdbAndroidPublicKeySize>* output) noexcept {
+    return encodeAndroidPublicKey(key, output);
 }
 
 std::unique_ptr<AdbRsaIdentity> AdbRsaIdentity::adopt(rsa_st* key) noexcept {
@@ -197,7 +204,7 @@ bool AdbRsaIdentity::publicKey(std::vector<std::uint8_t>* nulTerminatedKey) noex
     if (key_ == nullptr) { return false; }
     constexpr char kComment[] = " librebug@android";
     std::array<std::uint8_t, kAndroidPublicKeyBytes> encoded{};
-    if (!encodeAndroidPublicKey(key_, &encoded)) { return false; }
+    if (!encodeAdbAndroidPublicKey(key_, &encoded)) { return false; }
     constexpr std::size_t kBase64Capacity = 4 * ((kAndroidPublicKeyBytes + 2) / 3);
     try {
         std::vector<std::uint8_t> result(kBase64Capacity + sizeof(kComment), 0);
