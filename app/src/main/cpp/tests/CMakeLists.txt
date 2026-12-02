@@ -28,3 +28,8 @@ target_link_libraries(librebug_usb_session_test PRIVATE librebug_core)
 target_compile_options(librebug_usb_session_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME usb_session COMMAND librebug_usb_session_test)
 set_tests_properties(usb_session PROPERTIES TIMEOUT 60)
+
+add_executable(librebug_adb_packet_test adb_packet_test.cpp)
+target_link_libraries(librebug_adb_packet_test PRIVATE librebug_core)
+target_compile_options(librebug_adb_packet_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME adb_packet COMMAND librebug_adb_packet_test)
