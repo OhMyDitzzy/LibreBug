@@ -67,12 +67,19 @@ enum class AdbStreamError {
     Cancelled,
     TransportError,
     PayloadTooLarge,
+    InvalidPacketArgument,
+    InvalidPacketHeader,
+    UnknownPacketCommand,
+    InvalidPacketMagic,
+    InvalidPacketChecksum,
+    PacketLengthMismatch,
     PacketError,
 };
 
 AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
                              std::uint32_t maxPayload, AdbPacket* output,
-                             std::chrono::milliseconds timeout = std::chrono::seconds(30));
+                             std::chrono::milliseconds timeout = std::chrono::seconds(30),
+                             bool allowZeroChecksum = false);
 AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& packet,
                               bool checksumEnabled,
                               std::chrono::milliseconds timeout = std::chrono::seconds(30));

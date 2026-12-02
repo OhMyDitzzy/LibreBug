@@ -173,9 +173,11 @@ AdbPacket authToken() {
     return packet;
 }
 
-void appendPacket(std::vector<std::uint8_t>* bytes, const AdbPacket& packet) {
+void appendPacket(std::vector<std::uint8_t>* bytes, const AdbPacket& packet,
+                  bool checksumEnabled = true) {
     std::vector<std::uint8_t> encoded;
-    CHECK(librebug::encodeAdbPacket(packet, true, &encoded) == librebug::AdbPacketError::None);
+    CHECK(librebug::encodeAdbPacket(packet, checksumEnabled, &encoded) ==
+          librebug::AdbPacketError::None);
     bytes->insert(bytes->end(), encoded.begin(), encoded.end());
 }
 
@@ -246,6 +248,22 @@ void testSignatureHandshake() {
     CHECK(outbound[0].header.command == AdbCommand::Connect);
     CHECK(outbound[1].header.command == AdbCommand::Auth);
     CHECK(outbound[1].header.arg0 == static_cast<std::uint32_t>(AdbAuthType::Signature));
+}
+
+void testHandshakeAcceptsZeroChecksumBeforeVersionNegotiation() {
+    FakeTransport transport;
+    std::vector<std::uint8_t> input;
+    appendPacket(&input, authToken(), false);
+    appendPacket(&input, peerConnect(), false);
+    transport.setInput(std::move(input));
+    auto identity = std::make_unique<TestIdentity>();
+    auto* observedIdentity = identity.get();
+    AdbHandshakeWorker worker(transport, std::move(identity));
+    CHECK(worker.start());
+    const auto state = waitForCompletion(worker);
+    worker.join();
+    CHECK(state.status == AdbHandshakeWorkerStatus::Ready);
+    CHECK(observedIdentity->signCalls == 1 && observedIdentity->publicKeyCalls == 0);
 }
 
 void testPublicKeySentOnceAndReadyAfterConnect() {
@@ -335,6 +353,7 @@ void testCancelWhileAwaitingAuthorization() {
 
 int main() {
     testSignatureHandshake();
+    testHandshakeAcceptsZeroChecksumBeforeVersionNegotiation();
     testPublicKeySentOnceAndReadyAfterConnect();
     testPreConnectLimitAndTimeout();
     testAuthorizationPendingAfterDeadline();

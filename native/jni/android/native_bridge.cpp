@@ -142,6 +142,12 @@ const char* streamErrorName(librebug::AdbStreamError error) noexcept {
         case librebug::AdbStreamError::Cancelled: return "cancelled";
         case librebug::AdbStreamError::TransportError: return "transport_error";
         case librebug::AdbStreamError::PayloadTooLarge: return "payload_too_large";
+        case librebug::AdbStreamError::InvalidPacketArgument: return "invalid_packet_argument";
+        case librebug::AdbStreamError::InvalidPacketHeader: return "invalid_packet_header";
+        case librebug::AdbStreamError::UnknownPacketCommand: return "unknown_packet_command";
+        case librebug::AdbStreamError::InvalidPacketMagic: return "invalid_packet_magic";
+        case librebug::AdbStreamError::InvalidPacketChecksum: return "invalid_packet_checksum";
+        case librebug::AdbStreamError::PacketLengthMismatch: return "packet_length_mismatch";
         case librebug::AdbStreamError::PacketError: return "packet_error";
     }
     return "unknown";

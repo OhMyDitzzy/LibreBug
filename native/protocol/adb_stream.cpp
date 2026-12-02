@@ -92,18 +92,24 @@ AdbStreamError writeAll(AdbByteTransport& transport, const std::uint8_t* source,
 }
 
 AdbStreamError mapPacketError(AdbPacketError error) noexcept {
-    if (error == AdbPacketError::PayloadTooLarge) {
-        return AdbStreamError::PayloadTooLarge;
+    switch (error) {
+        case AdbPacketError::None: return AdbStreamError::None;
+        case AdbPacketError::InvalidArgument: return AdbStreamError::InvalidPacketArgument;
+        case AdbPacketError::InvalidHeaderSize: return AdbStreamError::InvalidPacketHeader;
+        case AdbPacketError::UnknownCommand: return AdbStreamError::UnknownPacketCommand;
+        case AdbPacketError::InvalidMagic: return AdbStreamError::InvalidPacketMagic;
+        case AdbPacketError::PayloadTooLarge: return AdbStreamError::PayloadTooLarge;
+        case AdbPacketError::PayloadLengthMismatch: return AdbStreamError::PacketLengthMismatch;
+        case AdbPacketError::InvalidChecksum: return AdbStreamError::InvalidPacketChecksum;
     }
-    return error == AdbPacketError::None ? AdbStreamError::None
-                                         : AdbStreamError::PacketError;
+    return AdbStreamError::PacketError;
 }
 
 }
 
 AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
                              std::uint32_t maxPayload, AdbPacket* output,
-                             std::chrono::milliseconds timeout) {
+                             std::chrono::milliseconds timeout, bool allowZeroChecksum) {
     if (output == nullptr || maxPayload == 0 || maxPayload > kAdbMaxPayload) {
         return AdbStreamError::InvalidArgument;
     }
@@ -132,7 +138,7 @@ AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
             return payloadResult;
         }
         const auto payloadError = validateAdbPayload(header, payload.data(), payload.size(),
-                                                     checksumEnabled);
+                                                     checksumEnabled, allowZeroChecksum);
         const auto mappedPayloadError = mapPacketError(payloadError);
         if (mappedPayloadError != AdbStreamError::None) {
             return mappedPayloadError;

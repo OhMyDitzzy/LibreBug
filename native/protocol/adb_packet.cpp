@@ -114,13 +114,15 @@ AdbPacketError decodeAdbHeader(const std::uint8_t* data, std::size_t size,
 }
 
 AdbPacketError validateAdbPayload(const AdbPacketHeader& header, const std::uint8_t* data,
-                                  std::size_t size, bool checksumEnabled) noexcept {
+                                  std::size_t size, bool checksumEnabled,
+                                  bool allowZeroChecksum) noexcept {
     if (size != header.dataLength || (size != 0 && data == nullptr)) {
         return AdbPacketError::PayloadLengthMismatch;
     }
     if (!checksumEnabled) {
         return header.dataCheck == 0 ? AdbPacketError::None : AdbPacketError::InvalidChecksum;
     }
+    if (allowZeroChecksum && header.dataCheck == 0) { return AdbPacketError::None; }
     return adbPayloadChecksum(data, size) == header.dataCheck
         ? AdbPacketError::None : AdbPacketError::InvalidChecksum;
 }

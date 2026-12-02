@@ -84,6 +84,7 @@ public:
     std::uint32_t negotiatedVersion() const noexcept { return negotiatedVersion_; }
     std::uint32_t negotiatedPayloadLimit() const noexcept { return negotiatedPayloadLimit_; }
     bool checksumEnabled() const noexcept;
+    bool checksumMayBeOmitted() const noexcept { return negotiatedVersion_ == 0; }
 
 private:
     AdbHandshakeError fail(AdbHandshakeError error) noexcept;

@@ -70,6 +70,7 @@ AdbPacketError decodeAdbHeader(const std::uint8_t* data, std::size_t size,
                                bool checksumEnabled, std::uint32_t maxPayload,
                                AdbPacketHeader* output) noexcept;
 AdbPacketError validateAdbPayload(const AdbPacketHeader& header, const std::uint8_t* data,
-                                  std::size_t size, bool checksumEnabled) noexcept;
+                                  std::size_t size, bool checksumEnabled,
+                                  bool allowZeroChecksum = false) noexcept;
 
 }

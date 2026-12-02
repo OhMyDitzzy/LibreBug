@@ -193,7 +193,7 @@ void testPacketValidationAndBounds() {
     invalid.input = encoded;
     AdbPacket output;
     CHECK(librebug::readAdbPacket(invalid, true, librebug::kAdbMaxPayload, &output) ==
-          AdbStreamError::PacketError);
+          AdbStreamError::InvalidPacketMagic);
 
     std::vector<std::uint8_t> validEncoded;
     CHECK(librebug::encodeAdbPacket(packet, true, &validEncoded) == librebug::AdbPacketError::None);
@@ -207,7 +207,19 @@ void testPacketValidationAndBounds() {
     FakeTransport checksumReader;
     checksumReader.input = badChecksum;
     CHECK(librebug::readAdbPacket(checksumReader, true, librebug::kAdbMaxPayload, &output) ==
-          AdbStreamError::PacketError);
+          AdbStreamError::InvalidPacketChecksum);
+
+    std::vector<std::uint8_t> zeroChecksumFrame;
+    CHECK(librebug::encodeAdbPacket(packet, false, &zeroChecksumFrame) ==
+          librebug::AdbPacketError::None);
+    FakeTransport zeroChecksumStrict;
+    zeroChecksumStrict.input = zeroChecksumFrame;
+    CHECK(librebug::readAdbPacket(zeroChecksumStrict, true, librebug::kAdbMaxPayload, &output) ==
+          AdbStreamError::InvalidPacketChecksum);
+    FakeTransport zeroChecksumNegotiating;
+    zeroChecksumNegotiating.input = zeroChecksumFrame;
+    CHECK(librebug::readAdbPacket(zeroChecksumNegotiating, true, librebug::kAdbMaxPayload,
+          &output, std::chrono::seconds(30), true) == AdbStreamError::None);
 
     AdbPacket emptyPacket;
     emptyPacket.header.command = AdbCommand::Okay;

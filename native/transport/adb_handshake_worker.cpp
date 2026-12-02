@@ -175,7 +175,8 @@ void AdbHandshakeWorker::run() noexcept {
                 }
             }
             streamError = readAdbPacket(boundedTransport, handshake.checksumEnabled(),
-                                        kAdbPreConnectPayloadLimit, &inbound, packetTimeout);
+                                        kAdbPreConnectPayloadLimit, &inbound, packetTimeout,
+                                        handshake.checksumMayBeOmitted());
             if (streamError != AdbStreamError::None) {
                 setStreamFailure(streamError);
                 return;
