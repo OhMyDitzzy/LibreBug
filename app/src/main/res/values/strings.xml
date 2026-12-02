@@ -16,6 +16,9 @@
     <string name="usb_cancel">Cancel</string>
     <string name="usb_refresh">Refresh</string>
     <string name="usb_detached">The USB device was disconnected.</string>
+    <string name="usb_detached_broadcast">Android reported that the USB device was detached.</string>
+    <string name="usb_attachment_replaced">Android reported a new attachment using the selected device address.</string>
+    <string name="usb_interface_disappeared">The selected USB interface disappeared from the Android device list during refresh.</string>
     <string name="usb_enumeration_failed">Could not read the connected USB devices.</string>
     <string name="usb_permission_failed">USB access is unavailable. Reconnect the device and try again.</string>
     <string name="usb_permission_denied">USB permission was denied.</string>

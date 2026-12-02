@@ -48,7 +48,7 @@ internal class UsbHostController private constructor(private val context: Contex
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 attachments.detached(device.deviceName)
                 if (state.value.selected?.deviceName == device.deviceName) {
-                    disconnect(context.getString(R.string.usb_detached))
+                    disconnect(context.getString(R.string.usb_detached_broadcast))
                 }
             } else if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
                 // A repeated attach notification must not close the live session.
@@ -56,7 +56,7 @@ internal class UsbHostController private constructor(private val context: Contex
                 if (attachment.isNew && state.value.selected?.let {
                         it.deviceName == device.deviceName && it.attachment != attachment.epoch
                     } == true) {
-                    disconnect(context.getString(R.string.usb_detached))
+                    disconnect(context.getString(R.string.usb_attachment_replaced))
                 }
             }
             refresh()
@@ -93,7 +93,7 @@ internal class UsbHostController private constructor(private val context: Contex
             val selected = state.value.selected
             if (selected != null && state.value.busy && state.value.phase != UsbPhase.CLOSING &&
                 candidates.none { it == selected }) {
-                disconnect(context.getString(R.string.usb_detached))
+                disconnect(context.getString(R.string.usb_interface_disappeared))
             }
         } catch (_: RuntimeException) {
             if (state.value.canConnect) lifecycle.failCurrent(context.getString(R.string.usb_enumeration_failed))
