@@ -147,7 +147,7 @@ void testPeerVersionAndBannerValidation() {
     std::vector<AdbPacket> outbound;
     CHECK(handshake.start(&outbound) == AdbHandshakeError::None);
     auto oldPeer = peerConnect(librebug::kAdbMinimumProtocolVersion - 1);
-    CHECK(handshake.receive(oldPeer, &outbound) == AdbHandshakeError::UnsupportedPeer);
+    CHECK(handshake.receive(oldPeer, &outbound) == AdbHandshakeError::UnsupportedPeerVersion);
     CHECK(handshake.state() == AdbHandshakeState::Failed);
 
     TestIdentity secondIdentity;
@@ -156,7 +156,7 @@ void testPeerVersionAndBannerValidation() {
     auto malformedBanner = peerConnect();
     malformedBanner.payload.insert(malformedBanner.payload.end() - 1, 0);
     malformedBanner.header.dataLength = static_cast<std::uint32_t>(malformedBanner.payload.size());
-    CHECK(second.receive(malformedBanner, &outbound) == AdbHandshakeError::UnsupportedPeer);
+    CHECK(second.receive(malformedBanner, &outbound) == AdbHandshakeError::InvalidPeerBanner);
     CHECK(second.state() == AdbHandshakeState::Failed);
 
     TestIdentity thirdIdentity;
@@ -164,8 +164,15 @@ void testPeerVersionAndBannerValidation() {
     CHECK(third.start(&outbound) == AdbHandshakeError::None);
     auto wrongBanner = peerConnect();
     wrongBanner.payload[0] = 'h';
-    CHECK(third.receive(wrongBanner, &outbound) == AdbHandshakeError::UnsupportedPeer);
+    CHECK(third.receive(wrongBanner, &outbound) == AdbHandshakeError::InvalidPeerBanner);
     CHECK(third.state() == AdbHandshakeState::Failed);
+
+    TestIdentity zeroLimitIdentity;
+    AdbHandshake zeroLimit(zeroLimitIdentity);
+    CHECK(zeroLimit.start(&outbound) == AdbHandshakeError::None);
+    auto zeroLimitPeer = peerConnect(librebug::kAdbProtocolVersion, 0);
+    CHECK(zeroLimit.receive(zeroLimitPeer, &outbound) ==
+          AdbHandshakeError::InvalidPeerPayloadLimit);
 
     TestIdentity legacyIdentity;
     AdbHandshake legacy(legacyIdentity);

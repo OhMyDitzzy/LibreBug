@@ -99,10 +99,12 @@ AdbHandshakeError AdbHandshake::receive(const AdbPacket& packet,
     }
 
     if (packet.header.command == AdbCommand::Connect) {
-        if (packet.header.arg0 < kAdbMinimumProtocolVersion || packet.header.arg1 == 0 ||
-            !validDeviceBanner(packet.payload)) {
-            return fail(AdbHandshakeError::UnsupportedPeer);
-        }
+        if (packet.header.arg0 < kAdbMinimumProtocolVersion)
+            return fail(AdbHandshakeError::UnsupportedPeerVersion);
+        if (packet.header.arg1 == 0)
+            return fail(AdbHandshakeError::InvalidPeerPayloadLimit);
+        if (!validDeviceBanner(packet.payload))
+            return fail(AdbHandshakeError::InvalidPeerBanner);
         negotiatedVersion_ = std::min(packet.header.arg0, kAdbProtocolVersion);
         negotiatedPayloadLimit_ = std::min(packet.header.arg1, kAdbMaxPayload);
         state_ = AdbHandshakeState::Ready;

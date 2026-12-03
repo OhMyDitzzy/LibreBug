@@ -69,7 +69,9 @@ enum class AdbHandshakeError {
     InvalidArgument,
     InvalidState,
     InvalidMessage,
-    UnsupportedPeer,
+    UnsupportedPeerVersion,
+    InvalidPeerPayloadLimit,
+    InvalidPeerBanner,
     IdentityFailure,
 };
 
