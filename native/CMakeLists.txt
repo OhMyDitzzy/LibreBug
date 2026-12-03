@@ -41,6 +41,7 @@ add_subdirectory(third_party)
 
 add_library(librebug_core STATIC
     core/native_runtime.cpp
+    protocol/adb_channels.cpp
     protocol/adb_handshake.cpp
     protocol/adb_packet.cpp
     protocol/adb_rsa_identity.cpp
