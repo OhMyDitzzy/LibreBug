@@ -89,11 +89,15 @@ public:
         std::size_t offset = 0;
         while (output.size() - offset >= kAdbHeaderSize) {
             AdbPacket packet;
-            CHECK(decodeAdbHeader(output.data() + offset, kAdbHeaderSize, false, kAdbMaxPayload,
+            // This capture spans pre-negotiation CNXN/AUTH and negotiated channel
+            // frames. Accept either header form here, then check any legacy sum.
+            CHECK(decodeAdbHeader(output.data() + offset, kAdbHeaderSize, true, kAdbMaxPayload,
                                    &packet.header) == AdbPacketError::None);
             if (output.size() - offset - kAdbHeaderSize < packet.header.dataLength) { break; }
             offset += kAdbHeaderSize;
             packet.payload.assign(output.begin() + offset, output.begin() + offset + packet.header.dataLength);
+            CHECK(validateAdbPayload(packet.header, packet.payload.data(), packet.payload.size(),
+                                       true, true) == AdbPacketError::None);
             offset += packet.header.dataLength;
             packets.push_back(std::move(packet));
         }
@@ -246,6 +250,46 @@ public:
     }
 };
 
+void testCaptureChecksumModesAndPartialFrames() {
+    const std::vector<std::uint8_t> connect{
+        'C', 'N', 'X', 'N', 1, 0, 0, 1, 64, 0, 0, 0,
+        6, 0, 0, 0, 0x32, 0x02, 0, 0, 0xbc, 0xb1, 0xa7, 0xb1,
+        'h', 'o', 's', 't', ':', ':',
+    };
+    const std::vector<std::uint8_t> modernOpen{
+        'O', 'P', 'E', 'N', 1, 0, 0, 0, 0, 0, 0, 0,
+        6, 0, 0, 0, 0, 0, 0, 0, 0xb0, 0xaf, 0xba, 0xb1,
+        't', 'e', 's', 't', ':', 0,
+    };
+    AdbPacketHeader header;
+    // Production skip-checksum validation must still reject a legacy header.
+    CHECK(decodeAdbHeader(connect.data(), kAdbHeaderSize, false, kAdbMaxPayload, &header) ==
+          AdbPacketError::InvalidChecksum);
+    for (const bool legacy : {false, true}) {
+        auto opened = modernOpen;
+        if (legacy) { opened[16] = 0xfa; opened[17] = 0x01; }
+        auto wire = connect;
+        wire.insert(wire.end(), opened.begin(), opened.end());
+        Pipe pipe;
+        for (std::size_t length = 0; length <= wire.size(); ++length) {
+            pipe.output.assign(wire.begin(), wire.begin() + length);
+            const auto captured = pipe.packets();
+            const std::size_t expected = length < connect.size() ? 0 : (length < wire.size() ? 1 : 2);
+            CHECK(captured.size() == expected);
+            if (!captured.empty()) {
+                CHECK(captured[0].header.command == AdbCommand::Connect);
+                CHECK(captured[0].header.dataCheck == 0x232);
+                CHECK(captured[0].payload == std::vector<std::uint8_t>({'h', 'o', 's', 't', ':', ':'}));
+            }
+            if (captured.size() == 2) {
+                CHECK(captured[1].header.command == AdbCommand::Open);
+                CHECK(captured[1].header.dataCheck == (legacy ? 0x1faU : 0U));
+                CHECK(captured[1].payload == std::vector<std::uint8_t>({'t', 'e', 's', 't', ':', 0}));
+            }
+        }
+    }
+}
+
 void testHandshakeAndCommandsWhileReadWaits() {
     Fixture fixture;
     CHECK(fixture.pipe->packets().size() == 1);
@@ -264,6 +308,8 @@ void testHandshakeAndCommandsWhileReadWaits() {
     CHECK(packets.size() == 3 && packets[1].header.command == AdbCommand::Open);
     CHECK(packets[1].payload == std::vector<std::uint8_t>({'t','e','s','t',':',0}));
     CHECK(packets[2].header.command == AdbCommand::Write && packets[2].payload == outgoing.data);
+    CHECK(packets[0].header.command == AdbCommand::Connect && packets[0].header.dataCheck != 0);
+    CHECK(packets[1].header.dataCheck == 0 && packets[2].header.dataCheck == 0);
     fixture.pipe->inject(peer(AdbCommand::Write, 90, id, {'x', 0, 'y'}));
     waitUntil([&] { return fixture.worker.channelSnapshot(id)->readPending; });
     CHECK(fixture.pipe->packets().size() == 3);
@@ -475,13 +521,23 @@ void testRegistryGenerationAndTeardown() {
 }
 
 int main() {
+    std::cout << "Running testCaptureChecksumModesAndPartialFrames" << std::endl;
+    testCaptureChecksumModesAndPartialFrames();
+    std::cout << "Running testHandshakeAndCommandsWhileReadWaits" << std::endl;
     testHandshakeAndCommandsWhileReadWaits();
+    std::cout << "Running testLegacyChecksumAndCorruptFrame" << std::endl;
     testLegacyChecksumAndCorruptFrame();
+    std::cout << "Running testQueueBoundsAndCompletionCredit" << std::endl;
     testQueueBoundsAndCompletionCredit();
+    std::cout << "Running testOpenWriteAndCloseDeadlines" << std::endl;
     testOpenWriteAndCloseDeadlines();
+    std::cout << "Running testFinalDataAndCancelledOpening" << std::endl;
     testFinalDataAndCancelledOpening();
+    std::cout << "Running testCancelAndFailureWhileWriteWaits" << std::endl;
     testCancelAndFailureWhileWriteWaits();
+    std::cout << "Running testDetachAndIndependentChannelBackpressure" << std::endl;
     testDetachAndIndependentChannelBackpressure();
+    std::cout << "Running testRegistryGenerationAndTeardown" << std::endl;
     testRegistryGenerationAndTeardown();
     std::cout << "ADB channel worker passed: handshake integration, duplex commands, backpressure, bounds, deadlines, cancel/detach and generation teardown\n";
 }
