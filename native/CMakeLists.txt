@@ -47,10 +47,12 @@ add_library(librebug_core STATIC
     protocol/adb_rsa_identity.cpp
     protocol/adb_shell.cpp
     protocol/adb_stream.cpp
+    protocol/fastboot.cpp
     transport/adb_channel_worker.cpp
     transport/adb_handshake_worker.cpp
     transport/adb_service_operation.cpp
     transport/adb_usb_transport.cpp
+    transport/fastboot_getvar_operation.cpp
     transport/usb_session.cpp)
 target_include_directories(librebug_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(librebug_core PUBLIC librebug_usb crypto)

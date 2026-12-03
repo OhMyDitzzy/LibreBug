@@ -21,6 +21,7 @@
 #pragma once
 
 #include "core/unique_fd.hpp"
+#include "transport/fastboot_getvar_operation.hpp"
 #include "transport/adb_usb_transport.hpp"
 #include "transport/adb_handshake_worker.hpp"
 #include "transport/adb_service_operation.hpp"
@@ -54,7 +55,7 @@ public:
     virtual int validate(void* handle, const UsbInterfaceSpec& spec) noexcept = 0;
     virtual int bulkOutPacketSize(void* handle, const UsbInterfaceSpec& spec,
                                   std::uint16_t* size) noexcept = 0;
-    virtual std::unique_ptr<AdbUsbTransport> createAdbTransport(
+    virtual std::unique_ptr<AdbUsbTransport> createBulkTransport(
         void* context, void* handle, const UsbInterfaceSpec& spec,
         std::uint16_t maxPacketSize) noexcept = 0;
     virtual int claim(void* handle, int number) noexcept = 0;
@@ -76,6 +77,7 @@ public:
     int startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noexcept;
     void cancelAdbHandshake() noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
+    int startFastbootGetvar(std::string variable) noexcept;
     int startAdbShell(std::string command) noexcept;
     int writeAdbShellInput(std::vector<std::uint8_t> data) noexcept;
     int resizeAdbShell(int rows, int columns) noexcept;
@@ -91,9 +93,10 @@ private:
     UniqueFd fd_;
     void* context_ = nullptr;
     void* handle_ = nullptr;
-    std::unique_ptr<AdbUsbTransport> adbTransport_;
+    std::unique_ptr<AdbUsbTransport> bulkTransport_;
     std::unique_ptr<AdbHandshakeWorker> adbHandshakeWorker_;
     std::unique_ptr<AdbServiceOperation> adbServiceOperation_;
+    std::unique_ptr<FastbootGetvarOperation> fastbootOperation_;
     int interface_ = -1;
     int protocol_ = 0;
     bool claimed_ = false;
@@ -110,6 +113,7 @@ public:
     int cancelAdbHandshake(std::int64_t id, std::int64_t generation) noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot(std::int64_t id,
                                                      std::int64_t generation) const noexcept;
+    int startFastbootGetvar(std::int64_t id, std::int64_t generation, std::string variable) noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
     int writeAdbShellInput(std::int64_t id, std::int64_t generation, std::vector<std::uint8_t> data) noexcept;
     int resizeAdbShell(std::int64_t id, std::int64_t generation, int rows, int columns) noexcept;

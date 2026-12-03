@@ -74,6 +74,12 @@ class NativeBridgeTest {
         assertTrue(snapshot.stderr.isEmpty())
     }
 
+    @Test fun fastbootGetvarValidatesBoundsAndRejectsStaleSessions() {
+        assertEquals(-2, NativeBridge.startFastbootGetvar(Long.MAX_VALUE, 1, byteArrayOf()))
+        assertEquals(-2, NativeBridge.startFastbootGetvar(Long.MAX_VALUE, 1, ByteArray(58)))
+        assertEquals(-5, NativeBridge.startFastbootGetvar(Long.MAX_VALUE, 1, "product".toByteArray()))
+    }
+
     @Test fun shellInputAndResizeValidateBoundsAndRejectStaleSessions() {
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf()))
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, ByteArray(4097)))

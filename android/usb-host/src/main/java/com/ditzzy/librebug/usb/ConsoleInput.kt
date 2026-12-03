@@ -22,7 +22,10 @@ package com.ditzzy.librebug.usb
 
 sealed interface ConsoleInput {
     val targetSerial: String? get() = null
-    val isLocal: Boolean get() = this is Help || this is Version || this is Devices
+    val isLocal: Boolean get() = this is Help || this is Version || this is Devices || this is FastbootDevices || this is FastbootHelp
+    data object FastbootHelp : ConsoleInput
+    data class FastbootDevices(val longFormat: Boolean = false) : ConsoleInput
+    data class FastbootGetvar(val variable: String, override val targetSerial: String? = null) : ConsoleInput
     data object Help : ConsoleInput
     data object Version : ConsoleInput
     data class Devices(val longFormat: Boolean = false) : ConsoleInput
@@ -35,13 +38,25 @@ sealed interface ConsoleInput {
 // @file refers to the attached document, never to a filesystem path derived from its URI.
 fun parseConsoleInput(input: String): ConsoleInput? {
     if (input.length > 8192 || input.any { it == '\u0000' || it == '\n' || it == '\r' }) return null
-    val host = consoleWord(input, 0)?.takeIf { it.value == "adb" } ?: return null
+    val host = consoleWord(input, 0)?.takeIf { it.value == "adb" || it.value == "fastboot" } ?: return null
     var command = consoleWord(input, host.end) ?: return null
     var serial: String? = null
     if (command.value == "-s") {
         val selector = consoleWord(input, command.end)?.takeIf { validAdbSerial(it.value) } ?: return null
         serial = selector.value
         command = consoleWord(input, selector.end) ?: return null
+    }
+    if (host.value == "fastboot") {
+        val args = consoleArguments(input.substring(command.end)) ?: return null
+        return when {
+            serial == null && args.isEmpty() && command.value in setOf("help", "--help") -> ConsoleInput.FastbootHelp
+            serial == null && args.isEmpty() && command.value in setOf("version", "--version") -> ConsoleInput.Version
+            serial == null && command.value == "devices" && args.isEmpty() -> ConsoleInput.FastbootDevices()
+            serial == null && command.value == "devices" && args == listOf("-l") -> ConsoleInput.FastbootDevices(true)
+            command.value == "getvar" && args.size == 1 && validFastbootVariable(args[0]) ->
+                ConsoleInput.FastbootGetvar(args[0], serial)
+            else -> null
+        }
     }
     if (command.value !in setOf("help", "--help", "version", "--version", "devices", "shell", "reboot", "push", "pull")) return null
     // Only host words are tokenized here. The remote shell command retains its quoting and operators.
@@ -62,6 +77,11 @@ fun parseConsoleInput(input: String): ConsoleInput? {
         else -> null
     }
 }
+
+internal fun validFastbootVariable(variable: String): Boolean =
+    variable.length in 1..57 && !variable.startsWith('-') && variable.all {
+        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "-_.:"
+    }
 
 internal fun validManualSourcePath(path: String): Boolean =
     path.startsWith('/') && path.toByteArray(Charsets.UTF_8).let {

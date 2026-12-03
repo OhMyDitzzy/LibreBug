@@ -232,9 +232,13 @@ class MainActivity : ComponentActivity() {
         if (request != null && !request.isLocal && !controller.checkAdbTarget(input)) return
         when (request) {
             null -> message = getString(R.string.console_invalid_command)
-            ConsoleInput.Help, ConsoleInput.Version, is ConsoleInput.Devices -> {
+            ConsoleInput.Help, ConsoleInput.FastbootHelp, ConsoleInput.Version, is ConsoleInput.Devices, is ConsoleInput.FastbootDevices -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
                 if (!controller.runLocalAdbCommand(input)) message = getString(R.string.console_not_ready)
+            }
+            is ConsoleInput.FastbootGetvar -> {
+                if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
+                if (!controller.runFastbootCommand(input)) message = getString(R.string.console_not_ready)
             }
             is ConsoleInput.Execute -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }

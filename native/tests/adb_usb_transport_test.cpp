@@ -167,6 +167,26 @@ private:
     bool closed_ = false;
 };
 
+void checkFastbootCommandMessage(bool partial) {
+    auto backend = std::make_unique<FakeBackend>();
+    auto* observed = backend.get();
+    AdbUsbTransport transport(std::move(backend), 0x81, 0x02, 64,
+        librebug::UsbBulkWriteMode::FastbootCommand);
+    std::array<std::uint8_t, 64> command{};
+    std::size_t actual = 0;
+    AdbIoStatus result = AdbIoStatus::Error;
+    std::thread writer([&] { result = transport.write(command.data(), command.size(), &actual); });
+    CHECK(observed->waitForSubmissions(1));
+    CHECK(observed->submission(0).write && observed->submission(0).length == command.size());
+    observed->complete(AdbIoStatus::Ok, partial ? 32 : 64);
+    writer.join();
+    CHECK(result == (partial ? AdbIoStatus::Error : AdbIoStatus::Ok));
+    CHECK(actual == (partial ? 32 : 64));
+    CHECK(observed->submissionCount() == 1); // No suffix retry or ZLP at a 64-byte boundary.
+    transport.close();
+    CHECK(observed->closed());
+}
+
 void checkWriteSuffixAndZlp(std::uint16_t packetSize, std::size_t size,
                             std::size_t firstLength, bool expectZlp) {
     auto backend = std::make_unique<FakeBackend>();
@@ -500,6 +520,8 @@ void checkDuplexCloseWaitsForBothCallbacks() {
 }
 
 int main() {
+    checkFastbootCommandMessage(false);
+    checkFastbootCommandMessage(true);
     for (const std::uint16_t packetSize : {64, 512, 1024}) {
         checkWriteSuffixAndZlp(packetSize, packetSize * 2, packetSize, true);
         checkWriteSuffixAndZlp(packetSize, packetSize * 2, 3, false);

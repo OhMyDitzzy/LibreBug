@@ -37,7 +37,8 @@
 
 namespace librebug {
 
-enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull };
+// Append-only console operation codes shared with Kotlin snapshots.
+enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull, FastbootGetvar };
 enum class AdbRebootDelivery { NotStarted, MayHaveBeenSent, Sent, ServiceAccepted };
 enum class AdbRebootObservation { None, PeerClosed, ExpectedDisconnect };
 

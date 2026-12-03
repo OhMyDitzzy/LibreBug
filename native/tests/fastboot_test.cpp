@@ -1,0 +1,267 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "protocol/fastboot.hpp"
+#include "transport/fastboot_getvar_operation.hpp"
+#include "fixtures/fastboot_known_answer.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <iostream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+#define CHECK(condition) do { if (!(condition)) { \
+    std::cerr << "Check failed at " << __LINE__ << ": " #condition "\n"; std::abort(); \
+} } while (false)
+
+using namespace librebug;
+using Clock = std::chrono::steady_clock;
+
+bool parse(std::string_view packet, FastbootResponse* response) {
+    return parseFastbootResponse(reinterpret_cast<const std::uint8_t*>(packet.data()), packet.size(), response);
+}
+std::string output(const std::vector<std::uint8_t>& bytes) { return {bytes.begin(), bytes.end()}; }
+
+class ScriptTransport final : public AdbByteTransport {
+public:
+    std::deque<std::string> replies;
+    AdbIoStatus readStatus = AdbIoStatus::Ok;
+    AdbIoStatus writeStatus = AdbIoStatus::Ok;
+    bool shortWrite = false;
+    bool waitUntilDeadline = false;
+    bool repeatInfo = false;
+    bool lateReply = false;
+    void setDeadline(Clock::time_point deadline) noexcept override { deadline_ = deadline; }
+    AdbIoStatus write(const std::uint8_t* data, std::size_t size, std::size_t* actual) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        writes_.emplace_back(reinterpret_cast<const char*>(data), size);
+        *actual = shortWrite ? size - 1 : size;
+        return writeStatus;
+    }
+    AdbIoStatus read(std::uint8_t* data, std::size_t size, std::size_t* actual) noexcept override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        CHECK(size == 256);
+        reading_ = true;
+        changed_.notify_all();
+        if (waitUntilDeadline) {
+            changed_.wait_until(lock, deadline_, [this] { return cancelled_; });
+            *actual = 0;
+            return cancelled_ ? AdbIoStatus::Cancelled : AdbIoStatus::Timeout;
+        }
+        if (cancelled_) { *actual = 0; return AdbIoStatus::Cancelled; }
+        if (readStatus != AdbIoStatus::Ok) { *actual = 0; return readStatus; }
+        if (lateReply) {
+            changed_.wait_until(lock, deadline_ + std::chrono::milliseconds(5), [this] { return cancelled_; });
+        }
+        std::string reply;
+        if (repeatInfo) { reply = "INFOstill waiting"; }
+        else {
+            CHECK(!replies.empty());
+            reply = std::move(replies.front());
+            replies.pop_front();
+        }
+        *actual = reply.size();
+        std::memcpy(data, reply.data(), std::min(size, reply.size()));
+        return AdbIoStatus::Ok;
+    }
+    void cancel() noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancelled_ = true;
+        changed_.notify_all();
+    }
+    bool waitReading() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(2), [this] { return reading_; });
+    }
+    std::vector<std::string> writes() { std::lock_guard<std::mutex> lock(mutex_); return writes_; }
+    bool cancelled() { std::lock_guard<std::mutex> lock(mutex_); return cancelled_; }
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::vector<std::string> writes_;
+    Clock::time_point deadline_;
+    bool reading_ = false;
+    bool cancelled_ = false;
+};
+
+AdbServiceOperationSnapshot terminal(FastbootGetvarOperation& operation) {
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    for (;;) {
+        const auto result = operation.snapshot();
+        if (result.status != AdbServiceOperationStatus::Running) { return result; }
+        CHECK(Clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+void checkParser() {
+    FastbootResponse result;
+    CHECK(parse(fastboot_fixture::VersionReply, &result));
+    CHECK(result.status == FastbootStatus::Okay && result.payload == "0.4");
+    CHECK(parse(fastboot_fixture::MissingReply, &result));
+    CHECK(result.status == FastbootStatus::Fail && result.payload == "Unknown variable");
+    CHECK(parse(fastboot_fixture::Info, &result) && result.status == FastbootStatus::Info);
+    CHECK(parse(std::string_view(fastboot_fixture::Text, sizeof(fastboot_fixture::Text) - 1), &result));
+    CHECK(result.status == FastbootStatus::Text && result.payload == "working...");
+    CHECK(parse(fastboot_fixture::Data, &result));
+    CHECK(result.status == FastbootStatus::Data && result.dataLength == 0x1234);
+    CHECK(parse("DATAffffffff", &result) && result.dataLength == 0xffffffffU);
+    CHECK(parse("DATAABcd0123", &result) && result.dataLength == 0xabcd0123U);
+    CHECK(parse("DATA00000000", &result) && result.dataLength == 0);
+    CHECK(parse("OKAY", &result) && result.payload.empty());
+    CHECK(parse("INFO" + std::string(252, 'x'), &result) && result.payload.size() == 252);
+    for (const auto invalid : {"", "OKA", "okay", "????foo", "DATA0000000", "DATA000000000", "DATA-0000001", "DATA0000000g"}) {
+        CHECK(!parse(invalid, &result));
+    }
+    CHECK(!parse("OKAY" + std::string(253, 'x'), &result));
+    CHECK(!parseFastbootResponse(nullptr, 4, &result));
+    CHECK(!parseFastbootResponse(reinterpret_cast<const std::uint8_t*>("OKAY"), 4, nullptr));
+    for (const auto valid : {"all", "product", "partition-size:boot_a", "has-slot:boot", "OEM.test_1"}) {
+        CHECK(validFastbootVariable(valid));
+    }
+    CHECK(validFastbootVariable(std::string(57, 'a')));
+    for (const auto invalid : {"", "bad name", "x\n", "x;reboot", "x/boot", "-a", "é"}) { CHECK(!validFastbootVariable(invalid)); }
+    CHECK(!validFastbootVariable(std::string(58, 'a')));
+}
+void checkGetvarTranscriptReuseAndUnknown() {
+    ScriptTransport transport;
+    transport.replies = {std::string(fastboot_fixture::Info), std::string(fastboot_fixture::Text, sizeof(fastboot_fixture::Text) - 1),
+        "TEXTdone\n", std::string(fastboot_fixture::VersionReply), std::string(fastboot_fixture::MissingReply), "OKAY"};
+    FastbootGetvarOperation operation(transport);
+    CHECK(operation.submit("version"));
+    auto result = terminal(operation);
+    CHECK(result.kind == AdbOperationKind::FastbootGetvar && !result.exitCodeKnown && !result.shellV2);
+    CHECK(result.status == AdbServiceOperationStatus::Complete && result.error == AdbServiceOperationError::None);
+    CHECK(output(result.stdoutBytes) == "(bootloader) product: test-device\nworking...done\n\nOKAY 0.4\n");
+    CHECK(result.stderrBytes.empty());
+    CHECK(operation.submit("missing"));
+    result = terminal(operation);
+    CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::RemoteFailure);
+    CHECK(output(result.stderrBytes) == "FAIL Unknown variable\n" && result.stdoutBytes.empty());
+    CHECK(!transport.cancelled());
+    CHECK(operation.submit("empty"));
+    result = terminal(operation);
+    CHECK(result.status == AdbServiceOperationStatus::Complete && output(result.stdoutBytes) == "\nOKAY\n");
+    const auto writes = transport.writes();
+    CHECK(writes.size() == 3 && writes[0] == std::string(fastboot_fixture::VersionCommand) && writes[1] == "getvar:missing" && writes[2] == "getvar:empty");
+}
+void checkProtocolFailureClosesTransaction() {
+    for (const auto& invalid : {std::string("INF"), std::string("WHATreply"), std::string("DATA00000001"),
+        std::string("OKAY") + std::string(253, 'x'), std::string()}) {
+        ScriptTransport transport;
+        transport.replies = {invalid, "OKAYstale"};
+        FastbootGetvarOperation operation(transport);
+        CHECK(operation.submit("all"));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::ProtocolFailure);
+        CHECK(transport.cancelled() && !operation.submit("product"));
+        CHECK(transport.writes().size() == 1);
+        CHECK(output(result.stdoutBytes).find("OKAY") == std::string::npos);
+    }
+}
+void checkShortWriteAndIoFailures() {
+    for (const auto io : {AdbIoStatus::Ok, AdbIoStatus::Detached, AdbIoStatus::Timeout, AdbIoStatus::Error}) {
+        ScriptTransport transport;
+        transport.shortWrite = true;
+        transport.writeStatus = io;
+        FastbootGetvarOperation operation(transport);
+        CHECK(operation.submit("product"));
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Failed);
+        CHECK(transport.writes().size() == 1 && transport.cancelled());
+        CHECK(!operation.submit("product"));
+    }
+    for (const auto io : {AdbIoStatus::Detached, AdbIoStatus::Timeout, AdbIoStatus::Eof, AdbIoStatus::Error}) {
+        ScriptTransport transport;
+        transport.readStatus = io;
+        FastbootGetvarOperation operation(transport);
+        CHECK(operation.submit("product"));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::StreamFailure);
+        CHECK(transport.cancelled());
+    }
+}
+void checkCancelDeadlineAndBounds() {
+    {
+        ScriptTransport transport;
+        transport.waitUntilDeadline = true;
+        FastbootGetvarOperation operation(transport);
+        CHECK(!operation.submit("bad\nname") && transport.writes().empty());
+        CHECK(operation.submit("product"));
+        CHECK(transport.waitReading() && !operation.submit("serialno"));
+        operation.cancel();
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Cancelled);
+        operation.join();
+        CHECK(!operation.submit("product") && transport.writes().size() == 1);
+    }
+    {
+        ScriptTransport transport;
+        transport.waitUntilDeadline = true;
+        FastbootGetvarOperation operation(transport, std::chrono::milliseconds(20));
+        CHECK(operation.submit("product"));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Timeout);
+        CHECK(transport.cancelled() && !operation.submit("product"));
+    }
+    {
+        ScriptTransport transport;
+        transport.lateReply = true;
+        transport.replies = {"OKAYlate"};
+        FastbootGetvarOperation operation(transport, std::chrono::milliseconds(20));
+        CHECK(operation.submit("product"));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Timeout);
+        CHECK(result.stdoutBytes.empty());
+    }
+    {
+        ScriptTransport transport;
+        transport.repeatInfo = true;
+        FastbootGetvarOperation operation(transport, std::chrono::milliseconds(20));
+        CHECK(operation.submit("all"));
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Failed);
+        CHECK(transport.cancelled()); // Repeated diagnostics cannot keep a query alive indefinitely.
+    }
+    {
+        ScriptTransport transport;
+        for (int i = 0; i < 600; ++i) { transport.replies.push_back("INFO" + std::string(252, 'x')); }
+        transport.replies.push_back("OKAY");
+        FastbootGetvarOperation operation(transport);
+        CHECK(operation.submit("all"));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.outputTruncated);
+        CHECK(result.stdoutBytes.size() == 65536 && transport.writes().size() == 1);
+    }
+}
+}
+
+int main() {
+    checkParser();
+    checkGetvarTranscriptReuseAndUnknown();
+    checkProtocolFailureClosesTransaction();
+    checkShortWriteAndIoFailures();
+    checkCancelDeadlineAndBounds();
+    std::cout << "Fastboot protocol and getvar tests passed\n";
+}

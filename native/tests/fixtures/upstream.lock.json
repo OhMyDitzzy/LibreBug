@@ -82,6 +82,24 @@
       "source_file": "daemon/file_sync_service.cpp",
       "source_sha256": "b9e75439311a6ea0d9c64203f6c1e9e415705c0325c4f91ab1d7339cbaedbf5e",
       "generator": "Literal SEND/RECV/DATA/DONE/OKAY/FAIL wire transcripts in adb_channel_worker_test.cpp; no upstream code copied."
+    },
+    {
+      "name": "Fastboot message and getvar reference",
+      "repository": "https://android.googlesource.com/platform/system/core",
+      "revision": "a3b721a32242006b59cb12bd62c9133632af3a2d",
+      "source_file": "fastboot/README.md",
+      "source_sha256": "80ec86800f94715c70b69d4bb60b0d15b8e0684276dff3ac22fe8227ec5a9093",
+      "fixture": "fastboot_known_answer.hpp",
+      "generator": "Manually specified command/status transcripts and NUL-terminated TEXT; no upstream code copied."
+    },
+    {
+      "name": "Fastboot message and getvar reference",
+      "repository": "https://android.googlesource.com/platform/system/core",
+      "revision": "a3b721a32242006b59cb12bd62c9133632af3a2d",
+      "source_file": "fastboot/fastboot_driver.cpp",
+      "source_sha256": "7ff6f646dd0dfd16bdcb40595573a4b62a3ff895b2d70489aa1e9d73bfb2b7a0",
+      "fixture": "fastboot_known_answer.hpp",
+      "generator": "Manually specified command/status transcripts and NUL-terminated TEXT; no upstream code copied."
     }
   ],
   "files": {
@@ -89,6 +107,7 @@
     "adb_auth_known_answer.hpp": "d005d91533ff7ab549f15092a426b46c5fca1ca903dc595e4a36da28b7283b91",
     "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b",
     "adb_shell_known_answer.hpp": "cdc4c2d7165cee75e219795c7422e406981af4e8d82b7734793bee332aa21512",
-    "adb_reboot_known_answer.hpp": "faf2e19bdaa739b9998a81c815c64a6f5f2436abe205f988255189c5f5dcde3b"
+    "adb_reboot_known_answer.hpp": "faf2e19bdaa739b9998a81c815c64a6f5f2436abe205f988255189c5f5dcde3b",
+    "fastboot_known_answer.hpp": "f877a49b40af87fee36968163551309fa8077c9eb2b683a1942ed6cbb2683f28"
   }
 }

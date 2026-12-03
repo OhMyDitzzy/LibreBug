@@ -69,5 +69,35 @@ internal val ADB_CONSOLE_HELP = """
 internal fun formatLibreBugVersion(versionName: String?, versionCode: Long): String {
     val name = versionName.orEmpty().filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }
         .take(80).ifBlank { "unknown" }
-    return "LibreBug $name (versionCode $versionCode)\nLibreBug USB ADB client for Android\n"
+    return "LibreBug $name (versionCode $versionCode)\nLibreBug USB ADB/Fastboot client for Android\n"
 }
+
+internal val FASTBOOT_CONSOLE_HELP = """
+    LibreBug USB Fastboot console
+
+    Local commands:
+      fastboot help | fastboot --help
+      fastboot version | fastboot --version
+      fastboot devices [-l]
+
+    Target commands:
+      fastboot [-s SERIAL] getvar <name>
+      fastboot [-s SERIAL] getvar all
+
+    Select and connect the Fastboot interface using Devices first.
+    Without -s, commands use that explicitly selected session.
+    -s must exactly match its readable USB serial from fastboot devices.
+    Missing, unreadable, duplicate or different serials are errors.
+    A selector never connects or switches devices. Local commands reject -s.
+    Variable names use ASCII letters/digits, - _ . : (at most 57 characters).
+    INFO/TEXT are diagnostics; only final OKAY confirms success.
+    An empty value stays empty; an unsupported variable reports FAIL.
+    Queries time out after 10 seconds. After cancellation, transport or
+    protocol failure, disconnect and reconnect before another query.
+    Reboot, download, flash and other Fastboot commands are not available yet.
+
+    Examples:
+      fastboot getvar product
+      fastboot getvar current-slot
+      fastboot -s SERIAL123 getvar is-userspace
+""".trimIndent() + "\n"

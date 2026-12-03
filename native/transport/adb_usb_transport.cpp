@@ -132,9 +132,9 @@ class AdbUsbTransport::Impl final {
 public:
     using Clock = std::chrono::steady_clock;
     Impl(std::unique_ptr<AdbBulkTransferBackend> backend, int endpointIn, int endpointOut,
-         std::uint16_t maxPacketSize) noexcept
+         std::uint16_t maxPacketSize, UsbBulkWriteMode mode) noexcept
         : backend_(std::move(backend)), endpointIn_(endpointIn), endpointOut_(endpointOut),
-          maxPacketSize_(maxPacketSize) {
+          maxPacketSize_(maxPacketSize), writeMode_(mode) {
         for (auto& lane : lanes_) {
             lane.owner = this;
             lane.deadline = Clock::now() + std::chrono::seconds(30);
@@ -176,6 +176,15 @@ public:
         std::unique_lock<std::mutex> operation(operations_[1], std::try_to_lock);
         if (!operation.owns_lock()) { return AdbIoStatus::Error; }
         if (!start()) { return unavailableStatus(); }
+        if (writeMode_ == UsbBulkWriteMode::FastbootCommand) {
+            // A command is one USB message: no suffix retry and no ADB ZLP.
+            const auto status = transfer(true, source, requested, actual);
+            if (status == AdbIoStatus::Ok && *actual != requested) {
+                cancel();
+                return AdbIoStatus::Error;
+            }
+            return status;
+        }
         if (requested == 0) { return transfer(true, source, 0, actual); }
         std::size_t offset = 0, lastLength = 0;
         while (offset < requested) {
@@ -357,6 +366,7 @@ private:
     int endpointIn_;
     int endpointOut_;
     std::uint16_t maxPacketSize_;
+    UsbBulkWriteMode writeMode_;
     std::array<std::mutex, 2> operations_;
     std::mutex mutex_;
     std::condition_variable changed_;
@@ -369,12 +379,12 @@ private:
 };
 
 AdbUsbTransport::AdbUsbTransport(void* context, void* handle, int endpointIn,
-                                 int endpointOut, std::uint16_t maxPacketSize) noexcept {
+                                 int endpointOut, std::uint16_t maxPacketSize, UsbBulkWriteMode mode) noexcept {
     try {
         auto backend = std::make_unique<LibusbBulkTransferBackend>(
             static_cast<libusb_context*>(context), static_cast<libusb_device_handle*>(handle),
             static_cast<unsigned char>(endpointIn), static_cast<unsigned char>(endpointOut));
-        impl_ = std::make_unique<Impl>(std::move(backend), endpointIn, endpointOut, maxPacketSize);
+        impl_ = std::make_unique<Impl>(std::move(backend), endpointIn, endpointOut, maxPacketSize, mode);
     } catch (...) {
         impl_.reset();
     }
@@ -382,8 +392,8 @@ AdbUsbTransport::AdbUsbTransport(void* context, void* handle, int endpointIn,
 
 AdbUsbTransport::AdbUsbTransport(std::unique_ptr<AdbBulkTransferBackend> backend,
                                  int endpointIn, int endpointOut,
-                                 std::uint16_t maxPacketSize) noexcept {
-    try { impl_ = std::make_unique<Impl>(std::move(backend), endpointIn, endpointOut, maxPacketSize); }
+                                 std::uint16_t maxPacketSize, UsbBulkWriteMode mode) noexcept {
+    try { impl_ = std::make_unique<Impl>(std::move(backend), endpointIn, endpointOut, maxPacketSize, mode); }
     catch (...) { impl_.reset(); }
 }
 

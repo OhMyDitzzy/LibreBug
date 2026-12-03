@@ -68,6 +68,9 @@ internal object NativeBridge {
     fun startAdbSync(id: Long, generation: Long, kind: Int, fd: Int, remotePath: String): Int =
         nativeStartAdbSync(id, generation, kind, fd, remotePath)
 
+    fun startFastbootGetvar(id: Long, generation: Long, variable: ByteArray): Int =
+        nativeStartFastbootGetvar(id, generation, variable)
+
     fun cancelAdbOperation(id: Long, generation: Long): Int =
         nativeCancelAdbOperation(id, generation)
 
@@ -87,6 +90,7 @@ internal object NativeBridge {
     private external fun nativeResizeAdbShell(id: Long, generation: Long, rows: Int, columns: Int): Int
     private external fun nativeStartAdbReboot(id: Long, generation: Long, target: Int): Int
     private external fun nativeStartAdbSync(id: Long, generation: Long, kind: Int, fd: Int, remotePath: String): Int
+    private external fun nativeStartFastbootGetvar(id: Long, generation: Long, variable: ByteArray): Int
     private external fun nativeCancelAdbOperation(id: Long, generation: Long): Int
     private external fun nativeAdbOperationSnapshot(id: Long, generation: Long): ByteArray?
     private external fun nativeCheckRuntime(): Int

@@ -19,6 +19,7 @@
  */
 
 #include "transport/usb_session.hpp"
+#include "protocol/fastboot.hpp"
 
 #include <libusb.h>
 #include <algorithm>
@@ -117,11 +118,12 @@ public:
         }
         return LIBUSB_ERROR_NOT_FOUND;
     }
-    std::unique_ptr<AdbUsbTransport> createAdbTransport(
+    std::unique_ptr<AdbUsbTransport> createBulkTransport(
         void* context, void* handle, const UsbInterfaceSpec& spec,
         std::uint16_t maxPacketSize) noexcept override {
         auto* transport = new (std::nothrow) AdbUsbTransport(
-            context, handle, spec.endpointIn, spec.endpointOut, maxPacketSize);
+            context, handle, spec.endpointIn, spec.endpointOut, maxPacketSize, spec.protocol == 3
+                ? UsbBulkWriteMode::FastbootCommand : UsbBulkWriteMode::AdbStream);
         return std::unique_ptr<AdbUsbTransport>(transport);
     }
     int claim(void* handle, int number) noexcept override {
@@ -146,6 +148,7 @@ UsbBackend& systemUsbBackend() noexcept {
 
 UsbSession::~UsbSession() {
     cancelAdbHandshake();
+    fastbootOperation_.reset();
     if (adbServiceOperation_ != nullptr) {
         adbServiceOperation_->cancel();
         adbServiceOperation_->join();
@@ -156,8 +159,8 @@ UsbSession::~UsbSession() {
         adbHandshakeWorker_->join();
         adbHandshakeWorker_.reset();
     }
-    if (adbTransport_ != nullptr) { adbTransport_->close(); }
-    adbTransport_.reset();
+    if (bulkTransport_ != nullptr) { bulkTransport_->close(); }
+    bulkTransport_.reset();
     if (claimed_) { backend_.release(handle_, interface_); }
     if (handle_ != nullptr) { backend_.close(handle_); }
     fd_.reset();
@@ -182,23 +185,23 @@ int UsbSession::open(int borrowedFd, const UsbInterfaceSpec& spec) noexcept {
     // Configuration starts interfaces at alternate zero; avoid sending a redundant control request.
     result = spec.alternate == 0 ? LIBUSB_SUCCESS
                                  : backend_.setAlternate(handle_, spec.number, spec.alternate);
-    if (result != LIBUSB_SUCCESS || spec.protocol != 1) { return result; }
+    if (result != LIBUSB_SUCCESS) { return result; }
 
     std::uint16_t packetSize = 0;
     result = backend_.bulkOutPacketSize(handle_, spec, &packetSize);
     if (result != LIBUSB_SUCCESS) { return result; }
     if (packetSize == 0) { return LIBUSB_ERROR_INVALID_PARAM; }
-    adbTransport_ = backend_.createAdbTransport(context_, handle_, spec, packetSize);
-    if (adbTransport_ == nullptr) { return LIBUSB_ERROR_NO_MEM; }
-    return adbTransport_->start() ? LIBUSB_SUCCESS : LIBUSB_ERROR_OTHER;
+    bulkTransport_ = backend_.createBulkTransport(context_, handle_, spec, packetSize);
+    if (bulkTransport_ == nullptr) { return LIBUSB_ERROR_NO_MEM; }
+    return bulkTransport_->start() ? LIBUSB_SUCCESS : LIBUSB_ERROR_OTHER;
 }
 
 int UsbSession::startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noexcept {
     if (identity == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
-    if (protocol_ != 1 || adbTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    if (protocol_ != 1 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     if (adbHandshakeWorker_ != nullptr) { return LIBUSB_ERROR_BUSY; }
     try {
-        auto worker = std::make_unique<AdbHandshakeWorker>(*adbTransport_, std::move(identity),
+        auto worker = std::make_unique<AdbHandshakeWorker>(*bulkTransport_, std::move(identity),
             std::chrono::seconds(30), std::chrono::minutes(5), true);
         if (!worker->start()) { return LIBUSB_ERROR_NO_MEM; }
         adbHandshakeWorker_ = std::move(worker);
@@ -216,6 +219,17 @@ void UsbSession::cancelAdbHandshake() noexcept {
 AdbHandshakeWorkerSnapshot UsbSession::adbHandshakeSnapshot() const noexcept {
     return adbHandshakeWorker_ == nullptr ? AdbHandshakeWorkerSnapshot{}
                                           : adbHandshakeWorker_->snapshot();
+}
+
+int UsbSession::startFastbootGetvar(std::string variable) noexcept {
+    if (!validFastbootVariable(variable)) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    try {
+        if (fastbootOperation_ == nullptr) {
+            fastbootOperation_ = std::make_unique<FastbootGetvarOperation>(*bulkTransport_);
+        }
+        return fastbootOperation_->submit(std::move(variable)) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
 int UsbSession::startAdbShell(std::string command) noexcept {
@@ -296,10 +310,12 @@ int UsbSession::startAdbSync(AdbOperationKind kind, int borrowedFd, std::string 
 }
 
 void UsbSession::cancelAdbOperation() noexcept {
+    if (fastbootOperation_ != nullptr) { fastbootOperation_->cancel(); }
     if (adbServiceOperation_ != nullptr) { adbServiceOperation_->cancel(); }
 }
 
 AdbServiceOperationSnapshot UsbSession::adbOperationSnapshot() const {
+    if (fastbootOperation_ != nullptr) { return fastbootOperation_->snapshot(); }
     return adbServiceOperation_ == nullptr ? AdbServiceOperationSnapshot{}
                                          : adbServiceOperation_->snapshot();
 }
@@ -385,6 +401,13 @@ AdbHandshakeWorkerSnapshot UsbSessionRegistry::adbHandshakeSnapshot(
         return invalid;
     }
     return session_->adbHandshakeSnapshot();
+}
+
+int UsbSessionRegistry::startFastbootGetvar(std::int64_t id, std::int64_t generation,
+                                           std::string variable) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_ || !session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startFastbootGetvar(std::move(variable));
 }
 
 int UsbSessionRegistry::startAdbShell(std::int64_t id, std::int64_t generation,

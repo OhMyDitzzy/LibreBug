@@ -213,7 +213,7 @@ public:
         *size = failure_ == 9 ? 0 : 512;
         return 0;
     }
-    std::unique_ptr<librebug::AdbUsbTransport> createAdbTransport(
+    std::unique_ptr<librebug::AdbUsbTransport> createBulkTransport(
         void*, void*, const librebug::UsbInterfaceSpec& value,
         std::uint16_t maxPacketSize) noexcept override {
         if (failure_ == 7) { return {}; }
@@ -227,7 +227,8 @@ public:
         }
         if (backend == nullptr) { return {}; }
         auto* transport = new (std::nothrow) librebug::AdbUsbTransport(
-            std::move(backend), value.endpointIn, value.endpointOut, maxPacketSize);
+            std::move(backend), value.endpointIn, value.endpointOut, maxPacketSize, value.protocol == 3
+                ? librebug::UsbBulkWriteMode::FastbootCommand : librebug::UsbBulkWriteMode::AdbStream);
         return std::unique_ptr<librebug::AdbUsbTransport>(transport);
     }
     void close(void* handle) noexcept override {
@@ -395,16 +396,22 @@ void checkConcurrentClose(int borrowed) {
     CHECK(nextId > id && registry.close(nextId, 2) == 0);
 }
 
-void checkFastbootDoesNotCreateAdbTransport(int borrowed) {
+void checkFastbootBulkTransportAndSessionGuards(int borrowed) {
     Backend backend;
     backend.borrowed = borrowed;
     librebug::UsbSessionRegistry registry(backend);
     auto fastboot = spec;
     fastboot.protocol = 3;
     const auto id = registry.open(borrowed, fastboot, 1);
-    CHECK(id > 0 && !backend.transportCreated);
+    CHECK(id > 0 && backend.transportCreated);
+    CHECK(registry.startFastbootGetvar(id, 2, "product") == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootGetvar(id + 1, 1, "product") == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootGetvar(id, 1, "bad name") == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startAdbShell(id, 1, "id") == LIBUSB_ERROR_NOT_SUPPORTED);
+    CHECK(registry.startFastbootGetvar(id, 1, "product") == LIBUSB_SUCCESS);
+    CHECK(registry.adbOperationSnapshot(id, 1).kind == librebug::AdbOperationKind::FastbootGetvar);
     CHECK(registry.close(id, 1) == 0);
-    const std::array<int, 8> expected{1, 2, 3, 4, 5, 7, 8, 9};
+    const std::array<int, 9> expected{1, 2, 3, 4, 5, 6, 7, 8, 9};
     CHECK(backend.count == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) { CHECK(backend.calls[i] == expected[i]); }
 }
@@ -415,6 +422,7 @@ void checkSessionHandshakeWorkerLifecycle(int borrowed) {
     librebug::UsbSessionRegistry registry(backend);
     const auto id = registry.open(borrowed, spec, 1);
     CHECK(id > 0);
+    CHECK(registry.startFastbootGetvar(id, 1, "product") == LIBUSB_ERROR_NOT_SUPPORTED);
     CHECK(registry.startAdbHandshake(id, 1, nullptr) == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_SUCCESS);
     CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_ERROR_BUSY);
@@ -441,7 +449,7 @@ void checkSessionHandshakeWorkerLifecycle(int borrowed) {
     CHECK(fastbootRegistry.startAdbHandshake(fastbootId, 2,
           std::make_unique<TestIdentity>()) == LIBUSB_ERROR_NOT_SUPPORTED);
     CHECK(fastbootRegistry.close(fastbootId, 2) == LIBUSB_SUCCESS);
-    CHECK(!fastbootBackend.transportCreated);
+    CHECK(fastbootBackend.transportCreated && fastbootBackend.transportClosed);
 }
 
 void checkCloseCancelsBlockedHandshake(int borrowed) {
@@ -489,7 +497,7 @@ int main() {
     checkLifetime(input.get());
     checkConcurrentClose(input.get());
     checkDefaultAlternateDoesNotSendRequest(input.get());
-    checkFastbootDoesNotCreateAdbTransport(input.get());
+    checkFastbootBulkTransportAndSessionGuards(input.get());
     checkSessionHandshakeWorkerLifecycle(input.get());
     checkCloseCancelsBlockedHandshake(input.get());
     // Real libusb must reject a non-USB descriptor while leaving its owner alive.

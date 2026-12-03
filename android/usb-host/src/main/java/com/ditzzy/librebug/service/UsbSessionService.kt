@@ -190,13 +190,21 @@ class UsbSessionService : Service() {
             if (uri?.scheme == "content" && path != null && validAdbTransferPath(path) &&
                 kind in listOf(AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL))
                 AdbConsoleCommand.Transfer(kind!!, uri, path) else null
-        } else (input?.let(::parseConsoleInput) as? ConsoleInput.Execute)?.input?.let(::parseAdbConsoleInput)
+        } else when (val parsed = input?.let(::parseConsoleInput)) {
+            is ConsoleInput.Execute -> parseAdbConsoleInput(parsed.input)
+            is ConsoleInput.FastbootGetvar -> AdbConsoleCommand.FastbootGetvar(parsed.variable)
+            else -> null
+        }
         val current = lease
         if (destroyed || operationId <= 0 || command == null || token != openingToken || closing ||
             current == null || current.generation != token || !controller.isCurrent(token) ||
-            controller.state.value.adbHandshakePhase != AdbHandshakePhase.READY) {
+            (if (command is AdbConsoleCommand.FastbootGetvar)
+                controller.state.value.selected?.spec?.protocol != UsbProtocol.FASTBOOT
+             else controller.state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
+                controller.state.value.adbHandshakePhase != AdbHandshakePhase.READY)) {
             if (operationId > 0) {
-                controller.adbOperationFailed(token, operationId, getString(R.string.usb_adb_shell_not_ready))
+                controller.adbOperationFailed(token, operationId, getString(if (command is AdbConsoleCommand.FastbootGetvar) R.string.usb_fastboot_not_ready
+                    else R.string.usb_adb_shell_not_ready))
             }
             return
         }
@@ -277,6 +285,8 @@ class UsbSessionService : Service() {
                     return
                 }
                 val result = when (command) {
+                    is AdbConsoleCommand.FastbootGetvar -> NativeUsbSession.startFastbootGetvar(
+                        current.id, current.generation, command.variable)
                     is AdbConsoleCommand.Shell -> NativeUsbSession.startAdbShell(current.id, current.generation, command.command)
                     is AdbConsoleCommand.Reboot -> NativeUsbSession.startAdbReboot(current.id, current.generation, command.target)
                     is AdbConsoleCommand.Transfer -> NativeUsbSession.startAdbSync(current.id, current.generation,
@@ -297,11 +307,13 @@ class UsbSessionService : Service() {
             if (cancelledOperationId == operationId) {
                 postOperationUpdate { controller.adbOperationCancelledBeforeStart(current.generation, operationId) }
             } else postOperationFailure(current.generation, operationId,
-                getString(R.string.usb_adb_shell_start_failed, -1))
+                getString(if (command is AdbConsoleCommand.FastbootGetvar) R.string.usb_fastboot_start_failed
+                    else R.string.usb_adb_shell_start_failed, -1))
             return
         } catch (_: LinkageError) {
             postOperationFailure(current.generation, operationId,
-                getString(R.string.usb_adb_shell_start_failed, -1))
+                getString(if (command is AdbConsoleCommand.FastbootGetvar) R.string.usb_fastboot_start_failed
+                    else R.string.usb_adb_shell_start_failed, -1))
             return
         } finally {
             try { prepared?.close() } catch (_: Exception) { }
@@ -310,7 +322,8 @@ class UsbSessionService : Service() {
             postOperationFailure(current.generation, operationId,
                 if (start == -12 && command is AdbConsoleCommand.Shell && command.command.isEmpty())
                     getString(R.string.usb_adb_interactive_unsupported)
-                else getString(R.string.usb_adb_shell_start_failed, start))
+                else getString(if (command is AdbConsoleCommand.FastbootGetvar) R.string.usb_fastboot_start_failed
+                    else R.string.usb_adb_shell_start_failed, start))
             return
         }
 
@@ -336,12 +349,14 @@ class UsbSessionService : Service() {
             } catch (error: RuntimeException) {
                 Log.e(TAG, "Could not read ADB operation status generation=${current.generation}", error)
                 postOperationFailure(current.generation, operationId,
-                    getString(R.string.usb_adb_shell_status_failed))
+                    getString(if (command is AdbConsoleCommand.FastbootGetvar) R.string.usb_fastboot_status_failed
+                        else R.string.usb_adb_shell_status_failed))
                 main.post { closeConnection() }
                 return
             } catch (_: LinkageError) {
                 postOperationFailure(current.generation, operationId,
-                    getString(R.string.usb_adb_shell_status_failed))
+                    getString(if (command is AdbConsoleCommand.FastbootGetvar) R.string.usb_fastboot_status_failed
+                        else R.string.usb_adb_shell_status_failed))
                 main.post { closeConnection() }
                 return
             }
@@ -386,7 +401,21 @@ class UsbSessionService : Service() {
                 }
             }
             if (publishedSnapshot.status in listOf(NativeUsbSession.OPERATION_COMPLETE,
-                    NativeUsbSession.OPERATION_FAILED, NativeUsbSession.OPERATION_CANCELLED)) return
+                    NativeUsbSession.OPERATION_FAILED, NativeUsbSession.OPERATION_CANCELLED)) {
+                if (publishedSnapshot.kind == AdbOperationKind.FASTBOOT_GETVAR &&
+                    (publishedSnapshot.status == NativeUsbSession.OPERATION_CANCELLED ||
+                     publishedSnapshot.status == NativeUsbSession.OPERATION_FAILED &&
+                        publishedSnapshot.error != NativeUsbSession.OPERATION_REMOTE_FAILURE)) {
+                    // Unread responses belong to this query. Close before another can use the session.
+                    postOperationUpdate {
+                        if (!destroyed && lease === current && controller.isCurrent(current.generation)) {
+                            controller.adbOperationSnapshot(current.generation, operationId, publishedSnapshot)
+                            controller.disconnect()
+                        }
+                    }
+                }
+                return
+            }
             try { Thread.sleep(OPERATION_POLL_INTERVAL_MS) }
             catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()

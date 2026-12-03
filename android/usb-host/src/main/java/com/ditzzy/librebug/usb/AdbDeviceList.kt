@@ -22,14 +22,15 @@ package com.ditzzy.librebug.usb
 
 internal data class AdbUsbAccess(val permitted: Boolean, val serial: String? = null)
 
-internal fun formatAdbDevices(state: UsbUiState, access: Map<String, AdbUsbAccess>, longFormat: Boolean): String {
-    val candidates = state.devices.filter { it.spec.protocol == UsbProtocol.ADB }
+internal fun formatAdbDevices(state: UsbUiState, access: Map<String, AdbUsbAccess>, longFormat: Boolean,
+                              protocol: UsbProtocol = UsbProtocol.ADB): String {
+    val candidates = state.devices.filter { it.spec.protocol == protocol }
         .groupBy { it.deviceName to it.attachment }.values.map { interfaces ->
             interfaces.firstOrNull { it.key == state.selected?.key } ?: interfaces.minBy { it.key }
         }.sortedBy { it.key }
     var needsConnection = false
     return buildString {
-        append("List of devices attached\n")
+        append(if (protocol == UsbProtocol.FASTBOOT) "List of Fastboot devices attached\n" else "List of devices attached\n")
         for (candidate in candidates.take(64)) {
             val permission = access[candidate.deviceName] ?: AdbUsbAccess(false)
             val serial = permission.selectableSerial()
@@ -42,7 +43,7 @@ internal fun formatAdbDevices(state: UsbUiState, access: Map<String, AdbUsbAcces
                     UsbPhase.CLOSING -> "closing"
                     UsbPhase.ERROR -> "offline"
                     UsbPhase.IDLE -> "detected"
-                    UsbPhase.CONNECTED -> when (state.adbHandshakePhase) {
+                    UsbPhase.CONNECTED -> if (protocol == UsbProtocol.FASTBOOT) "fastboot" else when (state.adbHandshakePhase) {
                         AdbHandshakePhase.READY -> "device"
                         AdbHandshakePhase.AWAITING_AUTHORIZATION -> "unauthorized"
                         AdbHandshakePhase.FAILED, AdbHandshakePhase.CANCELLED -> "offline"

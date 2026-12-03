@@ -24,7 +24,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 enum class AdbRebootTarget(val code: Int) { NORMAL(0), BOOTLOADER(1), RECOVERY(2) }
-enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL }
+// Append-only console operation codes shared with native snapshots.
+enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR }
 enum class AdbRebootDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, SERVICE_ACCEPTED }
 enum class AdbRebootObservation { NONE, PEER_CLOSED, EXPECTED_DISCONNECT }
 
@@ -50,6 +51,10 @@ data class NativeAdbOperationSnapshot(
 )
 
 object NativeUsbSession {
+    const val OPERATION_PROTOCOL_FAILURE = 11
+    const val STREAM_DETACHED = 6
+    const val STREAM_TIMEOUT = 7
+    const val OPERATION_REMOTE_FAILURE = 10
     const val OPERATION_IDLE = 0
     const val OPERATION_RUNNING = 1
     const val OPERATION_COMPLETE = 2
@@ -91,6 +96,9 @@ object NativeUsbSession {
     fun startAdbSync(id: Long, generation: Long, kind: AdbOperationKind,
                      fd: Int, remotePath: String): Int =
         NativeBridge.startAdbSync(id, generation, kind.ordinal, fd, remotePath)
+
+    fun startFastbootGetvar(id: Long, generation: Long, variable: String): Int =
+        NativeBridge.startFastbootGetvar(id, generation, variable.toByteArray(Charsets.US_ASCII))
 
     fun cancelAdbOperation(id: Long, generation: Long): Int =
         NativeBridge.cancelAdbOperation(id, generation)

@@ -14,6 +14,7 @@
     <string name="console_done">Done</string>
     <string name="console_attach_file">Attach a file</string>
     <string name="console_remove_file">Remove attachment</string>
+    <string name="console_fastboot_hint">Read a device variable with getvar</string>
     <string name="console_attach_hint">Push a local path, or attach/drop a file</string>
     <string name="console_drop_here">Drop one file here</string>
     <string name="console_preparing">Preparing document…</string>
@@ -26,12 +27,12 @@
     <string name="console_sending">[*] Sending %1$s to %2$s… %3$s</string>
     <string name="console_receiving">[*] Receiving %1$s from %2$s… %3$s</string>
     <string name="console_session_changed">The USB session changed. Run the command again or reattach the file.</string>
-    <string name="console_not_ready">Connect an authenticated ADB device and wait for the current operation to finish.</string>
+    <string name="console_not_ready">Connect the matching ADB or Fastboot interface and wait for the current operation to finish.</string>
     <string name="console_picker_failed">Could not open the document picker.</string>
     <string name="console_document_failed">Could not read this document. Attach it again using the file picker.</string>
     <string name="console_drop_one">Drop one readable file from a document provider.</string>
     <string name="console_attachment_push_only">Attachments are used by push. Remove the attachment to run this command.</string>
-    <string name="console_invalid_command">Unknown command or unsupported options. Use adb help for syntax, file access and adb -s SERIAL target selection.</string>
+    <string name="console_invalid_command">Unknown command or unsupported options. Use adb help or fastboot help for supported commands and target selection.</string>
     <string name="console_manual_remove_attachment">Remove the attachment to push a typed local path.</string>
     <string name="console_manual_path_unsupported">Use a shared-storage file path under /sdcard/, your /storage/emulated/ user folder, or /storage/XXXX-XXXX/. You can also attach a file.</string>
     <string name="console_invalid_destination">Invalid destination. For a folder ending in /, the full source filename must fit the ADB path limit; otherwise enter an explicit destination filename.</string>

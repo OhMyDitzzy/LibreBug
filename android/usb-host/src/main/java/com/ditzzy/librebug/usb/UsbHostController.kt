@@ -129,6 +129,7 @@ class UsbHostController private constructor(private val context: Context) {
         val request = parseConsoleInput(input)?.takeIf { it.isLocal } ?: return false
         if (state.value.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return false
         if (request == ConsoleInput.Help) return lifecycle.recordLocalCommand(input, ADB_CONSOLE_HELP)
+        if (request == ConsoleInput.FastbootHelp) return lifecycle.recordLocalCommand(input, FASTBOOT_CONSOLE_HELP)
         if (request == ConsoleInput.Version) {
             return try {
                 val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -138,16 +139,18 @@ class UsbHostController private constructor(private val context: Context) {
                 lifecycle.recordLocalCommand(input, "", context.getString(R.string.usb_adb_version_unavailable))
             }
         }
-        if (request !is ConsoleInput.Devices) return false
+        if (request !is ConsoleInput.Devices && request !is ConsoleInput.FastbootDevices) return false
         if (!state.value.hostSupported) return lifecycle.recordLocalCommand(input, "", context.getString(R.string.usb_host_unavailable))
         val devices = refreshDevices() ?: return lifecycle.recordLocalCommand(input, "",
             context.getString(R.string.usb_enumeration_failed))
         val snapshot = state.value
-        return lifecycle.recordLocalCommand(input, formatAdbDevices(snapshot, usbAccess(devices), request.longFormat))
+        return lifecycle.recordLocalCommand(input, formatAdbDevices(snapshot, usbAccess(devices),
+            if (request is ConsoleInput.Devices) request.longFormat else (request as ConsoleInput.FastbootDevices).longFormat,
+            if (request is ConsoleInput.FastbootDevices) UsbProtocol.FASTBOOT else UsbProtocol.ADB))
     }
 
     private fun usbAccess(devices: List<UsbDevice>): Map<String, AdbUsbAccess> {
-        val names = state.value.devices.filter { it.spec.protocol == UsbProtocol.ADB }.map { it.deviceName }.toSet()
+        val names = state.value.devices.map { it.deviceName }.toSet()
         return devices.filter { it.deviceName in names }.associate { device ->
             val permitted = try { manager.hasPermission(device) } catch (_: RuntimeException) { false }
             val serial = if (permitted) try { device.serialNumber } catch (_: RuntimeException) { null } else null
@@ -162,12 +165,16 @@ class UsbHostController private constructor(private val context: Context) {
         val error = if (devices == null) context.getString(R.string.usb_enumeration_failed) else {
             // Serial access never requests permission. A selector cannot silently pick another session.
             val access = if (request.targetSerial != null) usbAccess(devices) else emptyMap()
-            when (resolveAdbTargetError(state.value, access, request.targetSerial)) {
+            val protocol = if (request is ConsoleInput.FastbootGetvar) UsbProtocol.FASTBOOT else UsbProtocol.ADB
+            when (resolveUsbTargetError(state.value, access, request.targetSerial, protocol)) {
                 null -> null
-                AdbTargetError.NOT_READY -> context.getString(R.string.usb_adb_shell_not_ready)
+                AdbTargetError.NOT_READY -> context.getString(if (protocol == UsbProtocol.FASTBOOT)
+                    R.string.usb_fastboot_not_ready else R.string.usb_adb_shell_not_ready)
                 AdbTargetError.SERIAL_UNAVAILABLE -> context.getString(R.string.usb_adb_serial_unavailable)
-                AdbTargetError.NOT_FOUND -> context.getString(R.string.usb_adb_serial_not_found)
-                AdbTargetError.DIFFERENT_TARGET -> context.getString(R.string.usb_adb_different_target)
+                AdbTargetError.NOT_FOUND -> context.getString(if (protocol == UsbProtocol.FASTBOOT)
+                    R.string.usb_fastboot_serial_not_found else R.string.usb_adb_serial_not_found)
+                AdbTargetError.DIFFERENT_TARGET -> context.getString(if (protocol == UsbProtocol.FASTBOOT)
+                    R.string.usb_fastboot_different_target else R.string.usb_adb_different_target)
                 AdbTargetError.AMBIGUOUS -> context.getString(R.string.usb_adb_serial_ambiguous)
             }
         }
@@ -271,6 +278,11 @@ class UsbHostController private constructor(private val context: Context) {
         return startAdbRequest(command, input)
     }
 
+    fun runFastbootCommand(input: String): Boolean {
+        val request = parseConsoleInput(input) as? ConsoleInput.FastbootGetvar ?: return false
+        return startAdbRequest(AdbConsoleCommand.FastbootGetvar(request.variable), input)
+    }
+
     fun transferGeneration(): Long = lifecycle.currentGeneration()
 
     fun isValidTransferPath(path: String): Boolean = validAdbTransferPath(path)
@@ -317,7 +329,8 @@ class UsbHostController private constructor(private val context: Context) {
                 lifecycle.updateAdbOperation(token, operationId, operation.stdout, operation.stderr,
                     operation.shellV2, operation.exitCodeKnown, operation.exitCode,
                     operation.outputTruncated, AdbOperationPhase.FAILED,
-                    context.getString(R.string.usb_adb_shell_service_failed))
+                    context.getString(if (command is AdbConsoleCommand.FastbootGetvar)
+                        R.string.usb_fastboot_service_failed else R.string.usb_adb_shell_service_failed))
             }
             false
         }
@@ -375,7 +388,7 @@ class UsbHostController private constructor(private val context: Context) {
                 message = when (snapshot.kind) {
                     AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL ->
                         context.getString(R.string.usb_adb_sync_complete, snapshot.transferBytes)
-                    AdbOperationKind.REBOOT -> null
+                    AdbOperationKind.REBOOT, AdbOperationKind.FASTBOOT_GETVAR -> null
                     else -> if (!snapshot.shellV2) context.getString(R.string.usb_adb_shell_legacy_exit_unknown)
                         else context.getString(R.string.usb_adb_shell_exit_code, snapshot.exitCode)
                 }
@@ -401,6 +414,18 @@ class UsbHostController private constructor(private val context: Context) {
                     snapshot.error, snapshot.channelError, snapshot.streamError)
                 AdbOperationPhase.CANCELLED -> context.getString(R.string.usb_adb_reboot_cancelled, detail)
                 else -> detail
+            }
+        } else if (snapshot.kind == AdbOperationKind.FASTBOOT_GETVAR) {
+            when (phase) {
+                AdbOperationPhase.CANCELLED -> context.getString(R.string.usb_fastboot_cancelled)
+                AdbOperationPhase.FAILED -> when {
+                    snapshot.error == NativeUsbSession.OPERATION_REMOTE_FAILURE -> null
+                    snapshot.streamError == NativeUsbSession.STREAM_TIMEOUT -> context.getString(R.string.usb_fastboot_timeout)
+                    snapshot.streamError == NativeUsbSession.STREAM_DETACHED -> context.getString(R.string.usb_fastboot_detached)
+                    snapshot.error == NativeUsbSession.OPERATION_PROTOCOL_FAILURE -> context.getString(R.string.usb_fastboot_protocol_failed)
+                    else -> context.getString(R.string.usb_fastboot_failed, snapshot.error, snapshot.streamError)
+                }
+                else -> null
             }
         } else message
         lifecycle.updateAdbOperation(token, operationId,
@@ -431,6 +456,8 @@ class UsbHostController private constructor(private val context: Context) {
         lifecycle.updateAdbOperation(token, operationId, "", "", false, false, 0, false,
             AdbOperationPhase.CANCELLED, if (current.kind == AdbOperationKind.REBOOT)
                 getRebootMessage(AdbRebootDelivery.NOT_STARTED, AdbRebootObservation.NONE)
+            else if (current.kind == AdbOperationKind.FASTBOOT_GETVAR)
+                context.getString(R.string.usb_fastboot_not_started)
             else context.getString(R.string.usb_adb_shell_cancelled))
     }
 
@@ -489,6 +516,7 @@ internal fun validAdbTransferPath(path: String): Boolean =
         path.none { it < ' ' || it == '\u007f' || it == ',' }
 
 internal sealed class AdbConsoleCommand(val kind: AdbOperationKind) {
+    class FastbootGetvar(val variable: String) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_GETVAR)
     class Shell(val command: String) : AdbConsoleCommand(AdbOperationKind.SHELL)
     class Reboot(val target: AdbRebootTarget) : AdbConsoleCommand(AdbOperationKind.REBOOT)
     class Transfer(val transferKind: AdbOperationKind, val uri: Uri, val remotePath: String,

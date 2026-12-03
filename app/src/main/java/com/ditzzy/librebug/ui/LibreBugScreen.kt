@@ -78,8 +78,8 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
     val state by controller.state.collectAsState()
     var devicesOpen by rememberSaveable { mutableStateOf(false) }
     val active = state.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)
-    val ready = state.phase == UsbPhase.CONNECTED && state.selected?.spec?.protocol == UsbProtocol.ADB &&
-        state.adbHandshakePhase == AdbHandshakePhase.READY
+    val ready = state.phase == UsbPhase.CONNECTED && (state.selected?.spec?.protocol == UsbProtocol.FASTBOOT ||
+        state.selected?.spec?.protocol == UsbProtocol.ADB && state.adbHandshakePhase == AdbHandshakePhase.READY)
     val shell = state.adbOperation?.takeIf { active && it.interactiveShell }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val cell = rememberTextMeasurer().measure("M", style = MaterialTheme.typography.bodySmall).size
@@ -103,7 +103,9 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
                     }
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
-                        Text(stringResource(if (compact && ready) R.string.console_ready else R.string.console_workspace),
+                        Text(stringResource(if (compact && ready) {
+                            if (state.selected?.spec?.protocol == UsbProtocol.FASTBOOT) UsbR.string.usb_fastboot_ready else R.string.console_ready
+                        } else R.string.console_workspace),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -129,7 +131,8 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
                 if (shell != null) ShellComposer(shell, controller, ready, compact) else CommandComposer(input, onInput, attachment, preparing, message, ready && !active,
                     onAttach, onRemoveAttachment, onRun, onDrop,
                     active, state.adbOperation?.phase == AdbOperationPhase.CANCELLING, compact,
-                    onCancel = { controller.cancelAdbOperation() })
+                    onCancel = { controller.cancelAdbOperation() },
+                    fastboot = state.selected?.spec?.protocol == UsbProtocol.FASTBOOT)
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -142,8 +145,8 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
 
 @Composable
 private fun SessionStrip(state: UsbUiState, onDisconnect: () -> Unit) {
-    val ready = state.phase == UsbPhase.CONNECTED && state.selected?.spec?.protocol == UsbProtocol.ADB &&
-        state.adbHandshakePhase == AdbHandshakePhase.READY
+    val ready = state.phase == UsbPhase.CONNECTED && (state.selected?.spec?.protocol == UsbProtocol.FASTBOOT ||
+        state.selected?.spec?.protocol == UsbProtocol.ADB && state.adbHandshakePhase == AdbHandshakePhase.READY)
     val status = when (state.phase) {
         UsbPhase.IDLE -> R.string.console_disconnected
         UsbPhase.ERROR -> UsbR.string.usb_connection_failed
@@ -151,7 +154,7 @@ private fun SessionStrip(state: UsbUiState, onDisconnect: () -> Unit) {
         UsbPhase.OPENING -> UsbR.string.usb_opening
         UsbPhase.CLOSING -> UsbR.string.usb_closing
         UsbPhase.CONNECTED -> when (state.selected?.spec?.protocol) {
-            UsbProtocol.FASTBOOT -> UsbR.string.usb_fastboot_transport_only
+            UsbProtocol.FASTBOOT -> UsbR.string.usb_fastboot_ready
             else -> when (state.adbHandshakePhase) {
                 AdbHandshakePhase.READY -> R.string.console_ready
                 AdbHandshakePhase.AWAITING_AUTHORIZATION -> UsbR.string.usb_adb_waiting_authorization
@@ -227,7 +230,7 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
         AdbOperationPhase.CANCELLED -> "CANCELLED"
         AdbOperationPhase.CANCELLING -> stringResource(R.string.console_cancelling)
         AdbOperationPhase.COMPLETE -> if (operation.isLocal) stringResource(R.string.console_done)
-        else if (transfer || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
+        else if (transfer || operation.kind == AdbOperationKind.FASTBOOT_GETVAR || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
             "OKAY" else operation.message.orEmpty()
         AdbOperationPhase.RUNNING -> if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
             stringResource(R.string.console_finalizing)
@@ -338,7 +341,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                             preparing: Boolean, message: String?, enabled: Boolean,
                             onAttach: () -> Unit, onRemove: () -> Unit, onRun: () -> Unit,
                             onDrop: (DragEvent) -> Boolean, active: Boolean, cancelling: Boolean,
-                            compact: Boolean, onCancel: () -> Unit) {
+                            compact: Boolean, onCancel: () -> Unit, fastboot: Boolean) {
     val focusManager = LocalFocusManager.current
     val canRun = !active && (enabled || parseConsoleInput(input)?.isLocal == true)
     val imeVisible = WindowInsets.isImeVisible
@@ -350,7 +353,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
         imeWasVisible = imeVisible
     }
     var dragOver by remember { mutableStateOf(false) }
-    val allowDrop by rememberUpdatedState(enabled && !preparing)
+    val allowDrop by rememberUpdatedState(enabled && !fastboot && !preparing)
     val receive by rememberUpdatedState(onDrop)
     val target = remember {
         object : DragAndDropTarget {
@@ -365,8 +368,11 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell", "Push" to "adb push @file /sdcard/Download/file.bin",
-                "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot").forEach { (label, command) ->
+            val suggestions = if (fastboot) listOf("Help" to "fastboot help", "Devices" to "fastboot devices",
+                "Product" to "fastboot getvar product", "All variables" to "fastboot getvar all") else
+                listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell", "Push" to "adb push @file /sdcard/Download/file.bin",
+                    "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot")
+            suggestions.forEach { (label, command) ->
                 SuggestionChip(onClick = { onInput(command) }, label = { Text(label) }, enabled = !active && !preparing)
             }
         }
@@ -381,7 +387,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                     // Keep IME options stable as keyboard insets change the compact layout.
                     textStyle = TextStyle(fontFamily = FontFamily.Monospace), singleLine = true,
                     label = { Text(stringResource(R.string.console_command)) },
-                    placeholder = { Text("adb shell id") },
+                    placeholder = { Text(if (fastboot) "fastboot getvar product" else "adb shell id") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
                         autoCorrectEnabled = false, imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (canRun && !preparing) onRun() }),
@@ -394,11 +400,11 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                 Row(Modifier.fillMaxWidth().dragAndDropTarget(
                     shouldStartDragAndDrop = { allowDrop }, target = target),
                     verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onAttach, enabled = enabled && !preparing) {
+                    IconButton(onClick = onAttach, enabled = enabled && !fastboot && !preparing) {
                         Icon(painterResource(R.drawable.ic_attach), stringResource(R.string.console_attach_file))
                     }
                     Text(stringResource(if (preparing) R.string.console_preparing else if (dragOver) R.string.console_drop_here
-                        else R.string.console_attach_hint), modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                        else if (fastboot) R.string.console_fastboot_hint else R.string.console_attach_hint), modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (active) OutlinedButton(onClick = onCancel, enabled = !cancelling) {
                         Text(stringResource(UsbR.string.usb_cancel))

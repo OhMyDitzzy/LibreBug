@@ -1261,7 +1261,7 @@ public:
     int wrap(void*, int, void** handle) noexcept override { *handle = this; return 0; }
     int validate(void*, const UsbInterfaceSpec&) noexcept override { return 0; }
     int bulkOutPacketSize(void*, const UsbInterfaceSpec&, std::uint16_t* size) noexcept override { *size = 64; return 0; }
-    std::unique_ptr<AdbUsbTransport> createAdbTransport(void*, void*, const UsbInterfaceSpec&, std::uint16_t size) noexcept override {
+    std::unique_ptr<AdbUsbTransport> createBulkTransport(void*, void*, const UsbInterfaceSpec&, std::uint16_t size) noexcept override {
         return std::make_unique<AdbUsbTransport>(std::make_unique<PipeBackend>(pipe), 0x81, 2, size);
     }
     int claim(void*, int) noexcept override { return 0; }

@@ -230,6 +230,18 @@ jint startAdbSync(JNIEnv* env, jobject, jlong id, jlong generation, jint kind,
     } catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
+jint startFastbootGetvar(JNIEnv* env, jobject, jlong id, jlong generation, jbyteArray variable) noexcept {
+    if (variable == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+    const auto length = env->GetArrayLength(variable);
+    if (length < 1 || length > 57) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try {
+        std::string name(static_cast<std::size_t>(length), '\0');
+        env->GetByteArrayRegion(variable, 0, length, reinterpret_cast<jbyte*>(name.data()));
+        if (env->ExceptionCheck()) { return LIBUSB_ERROR_NO_MEM; }
+        return librebug::usbSessions().startFastbootGetvar(id, generation, std::move(name));
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
+}
+
 jint cancelAdbOperation(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
     try { return librebug::usbSessions().cancelAdbOperation(id, generation); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
@@ -371,6 +383,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeResizeAdbShell", "(JJII)I", reinterpret_cast<void*>(resizeAdbShell)},
         {"nativeStartAdbReboot", "(JJI)I", reinterpret_cast<void*>(startAdbReboot)},
         {"nativeStartAdbSync", "(JJIILjava/lang/String;)I", reinterpret_cast<void*>(startAdbSync)},
+        {"nativeStartFastbootGetvar", "(JJ[B)I", reinterpret_cast<void*>(startFastbootGetvar)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
         {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},

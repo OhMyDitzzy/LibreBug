@@ -124,10 +124,12 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL,
                           transferName: String? = null, remotePath: String? = null,
                           interactiveShell: Boolean = false): Long? {
+        val fastboot = kind == AdbOperationKind.FASTBOOT_GETVAR
+        val protocol = if (fastboot) UsbProtocol.FASTBOOT else UsbProtocol.ADB
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
-            state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
-            state.value.adbHandshakePhase != AdbHandshakePhase.READY ||
+            state.value.selected?.spec?.protocol != protocol ||
+            (!fastboot && state.value.adbHandshakePhase != AdbHandshakePhase.READY) ||
             activeOperation == AdbOperationPhase.RUNNING || activeOperation == AdbOperationPhase.CANCELLING ||
             nextOperationId == Long.MAX_VALUE) { return null }
         val operationId = nextOperationId++

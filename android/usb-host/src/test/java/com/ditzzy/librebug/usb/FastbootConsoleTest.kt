@@ -1,0 +1,143 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.ditzzy.librebug.usb
+
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import org.junit.Assert.*
+import org.junit.Test
+
+class FastbootConsoleTest {
+    private val selected = UsbCandidate("/usb/1", 1, "Bootloader", 1, 2,
+        UsbInterfaceSpec(1, 0, 0x81, 2, UsbProtocol.FASTBOOT))
+    private val other = selected.copy(deviceName = "/usb/2")
+    private val adb = selected.copy(deviceName = "/adb", spec = selected.spec.copy(protocol = UsbProtocol.ADB))
+    private val ready = UsbUiState(devices = listOf(selected, other, adb), selected = selected,
+        phase = UsbPhase.CONNECTED)
+    private val access = mapOf(selected.deviceName to AdbUsbAccess(true, "SERIAL"),
+        other.deviceName to AdbUsbAccess(true, "OTHER"), adb.deviceName to AdbUsbAccess(true, "SERIAL"))
+    private fun target(state: UsbUiState = ready, serial: String? = null,
+                       permissions: Map<String, AdbUsbAccess> = access) =
+        resolveUsbTargetError(state, permissions, serial, UsbProtocol.FASTBOOT)
+
+    @Test fun localCommandsAndGetvarSelectorsParseWithoutAnAdbFallback() {
+        assertEquals(ConsoleInput.FastbootDevices(), parseConsoleInput("fastboot devices"))
+        assertEquals(ConsoleInput.FastbootDevices(true), parseConsoleInput("  fastboot\tdevices -l  "))
+        assertEquals(ConsoleInput.FastbootHelp, parseConsoleInput("fastboot --help"))
+        assertEquals(ConsoleInput.FastbootHelp, parseConsoleInput("fastboot help"))
+        assertEquals(ConsoleInput.Version, parseConsoleInput("fastboot --version"))
+        assertEquals(ConsoleInput.Version, parseConsoleInput("fastboot version"))
+        for (input in listOf("fastboot devices", "fastboot help", "fastboot version")) {
+            assertTrue(parseConsoleInput(input)!!.isLocal)
+        }
+        assertEquals(ConsoleInput.FastbootGetvar("all"), parseConsoleInput("fastboot getvar all"))
+        assertEquals(ConsoleInput.FastbootGetvar("partition-size:boot_a", "SERIAL"),
+            parseConsoleInput(" fastboot -s 'SERIAL' getvar partition-size:boot_a "))
+        assertFalse(parseConsoleInput("fastboot getvar product")!!.isLocal)
+    }
+
+    @Test fun unsupportedOrMalformedCommandsCannotSendArbitraryFastbootWrites() {
+        for (input in listOf("fastboot", "fastboot getvar", "fastboot getvar product extra", "fastboot getvar 'a b'",
+                "fastboot getvar product;reboot", "fastboot getvar product | cat", "fastboot getvar x\n",
+                "fastboot -s SERIAL devices", "fastboot -s SERIAL help", "fastboot -s SERIAL version",
+                "fastboot -s SERIAL -s OTHER getvar product", "fastboot -sSERIAL getvar product",
+                "fastboot -s 'usb:/usb/1' getvar product", "fastboot -d getvar product", "fastboot devices --long",
+                "fastboot getvar -a", "fastboot getvar é", "fastboot getvar x\u0000", "fastboot getvar 'bad\u001b'",
+                "fastboot reboot", "fastboot download @file", "fastboot flash boot @file", "fastboot erase userdata",
+                "fastboot oem unlock", "fastboot shell id")) {
+            assertNull(input, parseConsoleInput(input))
+        }
+        assertNotNull(parseConsoleInput("fastboot getvar " + "x".repeat(57)))
+        assertNull(parseConsoleInput("fastboot getvar " + "x".repeat(58)))
+        assertNull(parseConsoleInput("fastboot -s '${"x".repeat(161)}' getvar product"))
+    }
+
+    @Test fun targetRequiresAnExplicitConnectedFastbootSession() {
+        assertNull(target())
+        assertNull(target(serial = "SERIAL"))
+        assertNull(target(permissions = emptyMap()))
+        for (state in listOf(ready.copy(selected = null), ready.copy(selected = adb),
+                ready.copy(selected = selected.copy(attachment = 2)), ready.copy(devices = listOf(other)))) {
+            assertEquals(AdbTargetError.NOT_READY, target(state))
+        }
+        for (phase in UsbPhase.entries.filter { it != UsbPhase.CONNECTED }) {
+            assertEquals(AdbTargetError.NOT_READY, target(ready.copy(phase = phase)))
+        }
+        for (phase in AdbHandshakePhase.entries) {
+            assertNull(target(ready.copy(adbHandshakePhase = phase)))
+        }
+        assertEquals(AdbTargetError.NOT_READY, resolveAdbTargetError(ready, access, "SERIAL"))
+    }
+
+    @Test fun serialIsExactUniqueAndCannotSwitchToAnotherDevice() {
+        assertEquals(AdbTargetError.DIFFERENT_TARGET, target(serial = "OTHER"))
+        assertEquals(AdbTargetError.NOT_FOUND, target(serial = "serial"))
+        assertEquals(AdbTargetError.NOT_FOUND, target(serial = "MISSING"))
+        assertEquals(AdbTargetError.SERIAL_UNAVAILABLE, target(serial = "SERIAL", permissions = emptyMap()))
+        for (value in listOf(AdbUsbAccess(false, "SERIAL"), AdbUsbAccess(true, "a b"), AdbUsbAccess(true))) {
+            assertEquals(AdbTargetError.SERIAL_UNAVAILABLE, target(serial = "SERIAL",
+                permissions = access + (selected.deviceName to value)))
+        }
+        assertEquals(AdbTargetError.AMBIGUOUS, target(serial = "SERIAL",
+            permissions = access + (other.deviceName to AdbUsbAccess(true, "SERIAL"))))
+        val alternate = selected.copy(spec = selected.spec.copy(number = 3, alternate = 1))
+        assertNull(target(ready.copy(devices = listOf(selected, alternate, adb)), "SERIAL"))
+    }
+
+    @Test fun listingFiltersAdbDeduplicatesAttachmentsAndNeverClaimsTheyAreConnected() {
+        val alternate = selected.copy(spec = selected.spec.copy(alternate = 1))
+        val output = formatAdbDevices(ready.copy(devices = listOf(adb, alternate, selected, other)), access, false, UsbProtocol.FASTBOOT)
+        assertTrue(output.startsWith("List of Fastboot devices attached\n"))
+        assertTrue(output.contains("SERIAL\tfastboot\n"))
+        assertTrue(output.contains("OTHER\tdetected\n"))
+        assertEquals(1, output.lines().count { it.startsWith("SERIAL\t") })
+        assertFalse(output.contains("/adb"))
+        assertTrue(formatAdbDevices(ready, emptyMap(), true, UsbProtocol.FASTBOOT)
+            .contains("usb:/usb/1\tno permissions usb:/usb/1"))
+        val empty = formatAdbDevices(ready.copy(devices = listOf(adb)), access, false, UsbProtocol.FASTBOOT)
+        assertEquals("List of Fastboot devices attached\n\n", empty)
+    }
+
+    @Test fun lifecycleSerializesQueriesAndRejectsStaleSnapshotsAfterDetach() {
+        val lifecycle = UsbSessionLifecycle().apply { devices(listOf(selected)) }
+        assertNull(lifecycle.beginAdbOperation(1, "fastboot getvar product", AdbOperationKind.FASTBOOT_GETVAR))
+        val request = lifecycle.begin(selected)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        assertNull(lifecycle.beginAdbOperation(request.generation, "adb shell id"))
+        val id = lifecycle.beginAdbOperation(request.generation, "fastboot getvar product", AdbOperationKind.FASTBOOT_GETVAR)!!
+        assertNull(lifecycle.beginAdbOperation(request.generation, "fastboot getvar all", AdbOperationKind.FASTBOOT_GETVAR))
+        assertFalse(lifecycle.recordLocalCommand("fastboot devices", "local"))
+        assertFalse(canSendShellInput(lifecycle.state.value, id))
+        lifecycle.updateAdbOperation(request.generation, id, "OKAY product\n", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE)
+        assertTrue(lifecycle.recordLocalCommand("fastboot help", FASTBOOT_CONSOLE_HELP))
+        val next = lifecycle.beginAdbOperation(request.generation, "fastboot getvar all", AdbOperationKind.FASTBOOT_GETVAR)!!
+        lifecycle.updateAdbOperation(request.generation, id, "stale", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE)
+        assertEquals(next, lifecycle.state.value.adbOperation!!.operationId)
+        lifecycle.disconnect("detached", detached = true)
+        val detached = lifecycle.state.value
+        lifecycle.updateAdbOperation(request.generation, next, "OKAY stale", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE)
+        assertEquals(detached, lifecycle.state.value)
+        assertNull(lifecycle.beginAdbOperation(request.generation, "fastboot getvar all", AdbOperationKind.FASTBOOT_GETVAR))
+    }
+}

@@ -29,6 +29,8 @@
 
 namespace librebug {
 
+enum class UsbBulkWriteMode { AdbStream, FastbootCommand };
+
 class AdbBulkTransferBackend {
 public:
     using Completion = void (*)(void*, AdbIoStatus, std::size_t) noexcept;
@@ -48,14 +50,17 @@ public:
 // The adapter owns the libusb event thread, while the caller owns the protocol
 // worker that waits in read/write. Only the event thread submits or cancels a
 // transfer, so teardown can wait for the terminal callback before closing USB.
+// FastbootCommand mode preserves one write message without suffix retries or ADB ZLPs.
 // One reader and one writer may overlap; calls in the same direction fail
 // without submitting I/O. Cancellation and I/O failures end both directions.
 class AdbUsbTransport final : public AdbByteTransport {
 public:
     AdbUsbTransport(void* context, void* handle, int endpointIn, int endpointOut,
-                    std::uint16_t maxPacketSize) noexcept;
+                    std::uint16_t maxPacketSize,
+                    UsbBulkWriteMode mode = UsbBulkWriteMode::AdbStream) noexcept;
     AdbUsbTransport(std::unique_ptr<AdbBulkTransferBackend> backend, int endpointIn,
-                    int endpointOut, std::uint16_t maxPacketSize) noexcept;
+                    int endpointOut, std::uint16_t maxPacketSize,
+                    UsbBulkWriteMode mode = UsbBulkWriteMode::AdbStream) noexcept;
     ~AdbUsbTransport() override;
     AdbUsbTransport(const AdbUsbTransport&) = delete;
     AdbUsbTransport& operator=(const AdbUsbTransport&) = delete;
