@@ -20,6 +20,10 @@
 
 package com.ditzzy.librebug.usb
 
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
+import com.ditzzy.librebug.nativebridge.AdbRebootObservation
+
 enum class UsbProtocol(val code: Int, val label: String) {
     ADB(1, "ADB"), FASTBOOT(3, "Fastboot")
 }
@@ -55,11 +59,11 @@ data class UsbCandidate(
 
 enum class UsbPhase { IDLE, PERMISSION, OPENING, CONNECTED, CLOSING, ERROR }
 enum class AdbHandshakePhase { NOT_STARTED, HANDSHAKING, AWAITING_AUTHORIZATION, READY, FAILED, CANCELLED }
-enum class AdbShellPhase { RUNNING, CANCELLING, COMPLETE, FAILED, CANCELLED }
-data class AdbShellConsoleState(
+enum class AdbOperationPhase { RUNNING, CANCELLING, COMPLETE, FAILED, CANCELLED }
+data class AdbConsoleOperation(
     val operationId: Long,
     val input: String,
-    val phase: AdbShellPhase,
+    val phase: AdbOperationPhase,
     val stdout: String = "",
     val stderr: String = "",
     val shellV2: Boolean = false,
@@ -67,6 +71,10 @@ data class AdbShellConsoleState(
     val exitCode: Int = 0,
     val outputTruncated: Boolean = false,
     val message: String? = null,
+    val kind: AdbOperationKind = AdbOperationKind.SHELL,
+    val rebootDelivery: AdbRebootDelivery = AdbRebootDelivery.NOT_STARTED,
+    val rebootObservation: AdbRebootObservation = AdbRebootObservation.NONE,
+    val rebootFailureObserved: Boolean = false,
 )
 data class UsbUiState(
     val devices: List<UsbCandidate> = emptyList(),
@@ -76,7 +84,7 @@ data class UsbUiState(
     val hostSupported: Boolean = true,
     val serviceActive: Boolean = false,
     val adbHandshakePhase: AdbHandshakePhase = AdbHandshakePhase.NOT_STARTED,
-    val adbShell: AdbShellConsoleState? = null,
+    val adbOperation: AdbConsoleOperation? = null,
 ) {
     val busy: Boolean get() = phase !in listOf(UsbPhase.IDLE, UsbPhase.ERROR)
     val canConnect: Boolean get() = !busy && !serviceActive

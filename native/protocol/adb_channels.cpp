@@ -170,6 +170,7 @@ AdbChannelResult AdbChannelMux::receive(AdbPacket inbound) {
         if (view.remoteId == 0) {
             if (!remoteIdAvailable(remote, local)) { return protocolFailure(); }
             view.remoteId = remote;
+            view.openAccepted = true;
             if (view.state == AdbChannelState::Closing) {
                 channel->closeSent = true;
                 auto result = action(local);

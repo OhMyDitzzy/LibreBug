@@ -48,12 +48,31 @@
       "source_sha256": "39a1e79fe4706ae007d49922f23b4d745b3a23484d9196c5d3923ca9227b5093",
       "fixture": "adb_shell_known_answer.hpp",
       "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
+    },
+    {
+      "name": "ADB daemon reboot service reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "daemon/services.cpp",
+      "source_sha256": "8b234e4e1fb6b576724f18f5ea686769e4413f1659b6e301b3e805dbbe98f361",
+      "fixture": "adb_reboot_known_answer.hpp",
+      "generator": "Literal service names including NUL terminators, manually specified independently of the service mapper; no upstream code copied."
+    },
+    {
+      "name": "ADB client reboot command reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "client/commandline.cpp",
+      "source_sha256": "39a1e79fe4706ae007d49922f23b4d745b3a23484d9196c5d3923ca9227b5093",
+      "fixture": "adb_reboot_known_answer.hpp",
+      "generator": "Literal service names including NUL terminators, manually specified independently of the service mapper; no upstream code copied."
     }
   ],
   "files": {
     "LICENSE-Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "adb_auth_known_answer.hpp": "d005d91533ff7ab549f15092a426b46c5fca1ca903dc595e4a36da28b7283b91",
     "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b",
-    "adb_shell_known_answer.hpp": "9aabb6329726adfd6dc8eccf68873040e58ed05040da77794f0e95842bd59c89"
+    "adb_shell_known_answer.hpp": "9aabb6329726adfd6dc8eccf68873040e58ed05040da77794f0e95842bd59c89",
+    "adb_reboot_known_answer.hpp": "faf2e19bdaa739b9998a81c815c64a6f5f2436abe205f988255189c5f5dcde3b"
   }
 }

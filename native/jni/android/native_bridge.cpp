@@ -149,15 +149,22 @@ jint startAdbShell(JNIEnv* env, jobject, jlong id, jlong generation,
     }
 }
 
-jint cancelAdbShell(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
-    try { return librebug::usbSessions().cancelAdbShell(id, generation); }
+jint startAdbReboot(JNIEnv*, jobject, jlong id, jlong generation, jint target) noexcept {
+    const auto mode = static_cast<librebug::AdbRebootTarget>(target);
+    if (librebug::adbRebootService(mode) == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try { return librebug::usbSessions().startAdbReboot(id, generation, mode); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
-jbyteArray adbShellSnapshot(JNIEnv* env, jobject, jlong id, jlong generation) noexcept {
+jint cancelAdbOperation(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
+    try { return librebug::usbSessions().cancelAdbOperation(id, generation); }
+    catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
+jbyteArray adbOperationSnapshot(JNIEnv* env, jobject, jlong id, jlong generation) noexcept {
     try {
-        const auto snapshot = librebug::usbSessions().adbShellSnapshot(id, generation);
-        constexpr std::size_t headerSize = 44;
+        const auto snapshot = librebug::usbSessions().adbOperationSnapshot(id, generation);
+        constexpr std::size_t headerSize = 60;
         const auto outputSize = snapshot.stdoutBytes.size() + snapshot.stderrBytes.size();
         if (outputSize > static_cast<std::size_t>(std::numeric_limits<jsize>::max()) - headerSize) {
             return nullptr;
@@ -174,6 +181,10 @@ jbyteArray adbShellSnapshot(JNIEnv* env, jobject, jlong id, jlong generation) no
         putLittleEndian32(encoded.data() + 32, snapshot.outputTruncated ? 1U : 0U);
         putLittleEndian32(encoded.data() + 36, static_cast<std::uint32_t>(snapshot.stdoutBytes.size()));
         putLittleEndian32(encoded.data() + 40, static_cast<std::uint32_t>(snapshot.stderrBytes.size()));
+        putLittleEndian32(encoded.data() + 44, static_cast<std::uint32_t>(snapshot.kind));
+        putLittleEndian32(encoded.data() + 48, static_cast<std::uint32_t>(snapshot.rebootTarget));
+        putLittleEndian32(encoded.data() + 52, static_cast<std::uint32_t>(snapshot.rebootDelivery));
+        putLittleEndian32(encoded.data() + 56, static_cast<std::uint32_t>(snapshot.rebootObservation));
         std::copy(snapshot.stdoutBytes.begin(), snapshot.stdoutBytes.end(), encoded.begin() + headerSize);
         std::copy(snapshot.stderrBytes.begin(), snapshot.stderrBytes.end(),
                   encoded.begin() + headerSize + snapshot.stdoutBytes.size());
@@ -279,12 +290,13 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeAdbHandshakeStatus", "(JJ)I", reinterpret_cast<void*>(adbHandshakeStatus)},
         {"nativeAdbHandshakeFailureDetails", "(JJ)Ljava/lang/String;", reinterpret_cast<void*>(adbHandshakeFailureDetails)},
         {"nativeStartAdbShell", "(JJ[B)I", reinterpret_cast<void*>(startAdbShell)},
-        {"nativeCancelAdbShell", "(JJ)I", reinterpret_cast<void*>(cancelAdbShell)},
-        {"nativeAdbShellSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbShellSnapshot)},
+        {"nativeStartAdbReboot", "(JJI)I", reinterpret_cast<void*>(startAdbReboot)},
+        {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
+        {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},
         {"nativeUsbVersion", "()Ljava/lang/String;", reinterpret_cast<void*>(usbVersion)},
     };
-    const jint result = env->RegisterNatives(bridge, methods, 12);
+    const jint result = env->RegisterNatives(bridge, methods, static_cast<jint>(sizeof(methods) / sizeof(methods[0])));
     env->DeleteLocalRef(bridge);
     return result == JNI_OK ? JNI_VERSION_1_6 : JNI_ERR;
 }

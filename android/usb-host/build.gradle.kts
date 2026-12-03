@@ -38,7 +38,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":native-bridge"))
+    api(project(":native-bridge"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     testImplementation("junit:junit:4.13.2")

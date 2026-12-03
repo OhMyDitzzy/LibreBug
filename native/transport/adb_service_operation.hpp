@@ -21,8 +21,10 @@
 #pragma once
 
 #include "protocol/adb_shell.hpp"
+#include "protocol/adb_reboot.hpp"
 #include "transport/adb_handshake_worker.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -34,16 +36,24 @@
 
 namespace librebug {
 
-enum class AdbShellOperationStatus { Idle, Running, Complete, Failed, Cancelled };
-enum class AdbShellOperationError { None, InvalidArgument, AllocationFailure, ChannelFailure,
-                                    StreamFailure, DecoderFailure, Timeout };
+enum class AdbOperationKind { Shell, Reboot };
+enum class AdbRebootDelivery { NotStarted, MayHaveBeenSent, Sent, ServiceAccepted };
+enum class AdbRebootObservation { None, PeerClosed, ExpectedDisconnect };
 
-struct AdbShellOperationSnapshot {
-    AdbShellOperationStatus status = AdbShellOperationStatus::Idle;
-    AdbShellOperationError error = AdbShellOperationError::None;
+enum class AdbServiceOperationStatus { Idle, Running, Complete, Failed, Cancelled };
+enum class AdbServiceOperationError { None, InvalidArgument, AllocationFailure, ChannelFailure,
+                                    StreamFailure, DecoderFailure, Timeout, ServiceResponse };
+
+struct AdbServiceOperationSnapshot {
+    AdbServiceOperationStatus status = AdbServiceOperationStatus::Idle;
+    AdbServiceOperationError error = AdbServiceOperationError::None;
     AdbChannelError channelError = AdbChannelError::None;
     AdbStreamError streamError = AdbStreamError::None;
     AdbShellDecoderError decoderError = AdbShellDecoderError::None;
+    AdbOperationKind kind = AdbOperationKind::Shell;
+    AdbRebootTarget rebootTarget = AdbRebootTarget::Normal;
+    AdbRebootDelivery rebootDelivery = AdbRebootDelivery::NotStarted;
+    AdbRebootObservation rebootObservation = AdbRebootObservation::None;
     bool shellV2 = false;
     bool exitCodeKnown = false;
     std::uint8_t exitCode = 0;
@@ -53,21 +63,26 @@ struct AdbShellOperationSnapshot {
 };
 
 // One service worker exclusively consumes channel completions in this session.
-// Terminal state is published after cleanup; subsequent commands reuse the thread.
-class AdbShellOperation final {
+// Shell and reboot share this dispatcher and reuse its thread.
+// Terminal state is published after channel cleanup.
+class AdbServiceOperation final {
 public:
-    AdbShellOperation(AdbHandshakeWorker& worker, std::string command, bool shellV2,
+    AdbServiceOperation(AdbHandshakeWorker& worker, std::string command, bool shellV2,
                       std::chrono::milliseconds timeout = std::chrono::minutes(5),
                       std::size_t outputLimit = 64 * 1024) noexcept;
-    ~AdbShellOperation();
-    AdbShellOperation(const AdbShellOperation&) = delete;
-    AdbShellOperation& operator=(const AdbShellOperation&) = delete;
+    AdbServiceOperation(AdbHandshakeWorker& worker, AdbRebootTarget target,
+                        std::chrono::milliseconds timeout = std::chrono::minutes(5),
+                        bool shellV2 = false) noexcept;
+    ~AdbServiceOperation();
+    AdbServiceOperation(const AdbServiceOperation&) = delete;
+    AdbServiceOperation& operator=(const AdbServiceOperation&) = delete;
 
     bool start() noexcept;
     bool submit(std::string command) noexcept;
+    bool submit(AdbRebootTarget target) noexcept;
     void cancel() noexcept;
     void join() noexcept;
-    AdbShellOperationSnapshot snapshot() const;
+    AdbServiceOperationSnapshot snapshot() const;
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -75,10 +90,12 @@ private:
     bool appendEvent(const AdbShellEvent& event) noexcept;
     bool cancelled() const noexcept;
     void run() noexcept;
-    AdbShellOperationStatus execute(const std::string& command) noexcept;
+    AdbServiceOperationStatus execute(const std::string& command) noexcept;
+    AdbServiceOperationStatus executeReboot(AdbRebootTarget target) noexcept;
+    void observeRebootAcceptance() noexcept;
     bool exchange(AdbChannelCommand command, Clock::time_point deadline,
                   AdbChannelCompletion* result, bool observeCancel = true) noexcept;
-    void setFailure(AdbShellOperationError error, AdbChannelError channelError = AdbChannelError::None,
+    void setFailure(AdbServiceOperationError error, AdbChannelError channelError = AdbChannelError::None,
                     AdbStreamError streamError = AdbStreamError::None,
                     AdbShellDecoderError decoderError = AdbShellDecoderError::None) noexcept;
     bool cleanup() noexcept;
@@ -86,13 +103,15 @@ private:
     AdbHandshakeWorker& worker_;
     std::string command_;
     bool shellV2_;
+    AdbOperationKind kind_ = AdbOperationKind::Shell;
+    AdbRebootTarget rebootTarget_ = AdbRebootTarget::Normal;
     std::chrono::milliseconds timeout_;
     std::size_t outputLimit_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::thread thread_;
-    AdbShellOperationSnapshot snapshot_;
-    std::uint32_t localId_ = 0;
+    AdbServiceOperationSnapshot snapshot_;
+    std::atomic<std::uint32_t> localId_{0};
     bool started_ = false;
     bool stopping_ = false;
     bool queued_ = false;

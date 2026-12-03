@@ -56,11 +56,14 @@ internal object NativeBridge {
     fun startAdbShell(id: Long, generation: Long, command: ByteArray): Int =
         nativeStartAdbShell(id, generation, command)
 
-    fun cancelAdbShell(id: Long, generation: Long): Int =
-        nativeCancelAdbShell(id, generation)
+    fun startAdbReboot(id: Long, generation: Long, target: Int): Int =
+        nativeStartAdbReboot(id, generation, target)
 
-    fun adbShellSnapshot(id: Long, generation: Long): ByteArray =
-        checkNotNull(nativeAdbShellSnapshot(id, generation)) { "Could not read ADB shell status" }
+    fun cancelAdbOperation(id: Long, generation: Long): Int =
+        nativeCancelAdbOperation(id, generation)
+
+    fun adbOperationSnapshot(id: Long, generation: Long): ByteArray =
+        checkNotNull(nativeAdbOperationSnapshot(id, generation)) { "Could not read ADB operation status" }
 
     private external fun nativeOpenSession(fd: Int, number: Int, alternate: Int, input: Int,
                                           output: Int, protocol: Int, generation: Long): Long
@@ -71,8 +74,9 @@ internal object NativeBridge {
     private external fun nativeAdbHandshakeStatus(id: Long, generation: Long): Int
     private external fun nativeAdbHandshakeFailureDetails(id: Long, generation: Long): String
     private external fun nativeStartAdbShell(id: Long, generation: Long, command: ByteArray): Int
-    private external fun nativeCancelAdbShell(id: Long, generation: Long): Int
-    private external fun nativeAdbShellSnapshot(id: Long, generation: Long): ByteArray?
+    private external fun nativeStartAdbReboot(id: Long, generation: Long, target: Int): Int
+    private external fun nativeCancelAdbOperation(id: Long, generation: Long): Int
+    private external fun nativeAdbOperationSnapshot(id: Long, generation: Long): ByteArray?
     private external fun nativeCheckRuntime(): Int
     private external fun nativeUsbVersion(): String
 }

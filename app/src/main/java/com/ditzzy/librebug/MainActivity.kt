@@ -59,8 +59,8 @@ import com.ditzzy.librebug.ui.theme.LibreBugTheme
 import com.ditzzy.librebug.usbhost.R as UsbR
 import com.ditzzy.librebug.usb.UsbCandidate
 import com.ditzzy.librebug.usb.AdbHandshakePhase
-import com.ditzzy.librebug.usb.AdbShellConsoleState
-import com.ditzzy.librebug.usb.AdbShellPhase
+import com.ditzzy.librebug.usb.AdbConsoleOperation
+import com.ditzzy.librebug.usb.AdbOperationPhase
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbPhase
 import com.ditzzy.librebug.usb.UsbProtocol
@@ -151,12 +151,12 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                     }
                 }
             }
-            val shellReady = state.phase == UsbPhase.CONNECTED &&
+            val adbReady = state.phase == UsbPhase.CONNECTED &&
                 state.selected?.spec?.protocol == UsbProtocol.ADB &&
                 state.adbHandshakePhase == AdbHandshakePhase.READY
-            if (shellReady || state.adbShell != null) {
+            if (adbReady || state.adbOperation != null) {
                 item {
-                    AdbShellConsoleCard(state.adbShell, controller, shellReady)
+                    AdbConsoleCard(state.adbOperation, controller, adbReady)
                 }
             }
             if (!state.hostSupported) {
@@ -183,12 +183,12 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
 }
 
 @Composable
-private fun AdbShellConsoleCard(operation: AdbShellConsoleState?, controller: UsbHostController,
+private fun AdbConsoleCard(operation: AdbConsoleOperation?, controller: UsbHostController,
                                 canRun: Boolean) {
     var input by remember { mutableStateOf("adb shell id") }
     var invalidInput by remember { mutableStateOf(false) }
-    val active = operation?.phase == AdbShellPhase.RUNNING ||
-        operation?.phase == AdbShellPhase.CANCELLING
+    val active = operation?.phase == AdbOperationPhase.RUNNING ||
+        operation?.phase == AdbOperationPhase.CANCELLING
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(UsbR.string.usb_adb_shell_title), style = MaterialTheme.typography.titleMedium)
@@ -198,24 +198,24 @@ private fun AdbShellConsoleCard(operation: AdbShellConsoleState?, controller: Us
             if (invalidInput) Text(stringResource(UsbR.string.usb_adb_shell_syntax),
                 color = MaterialTheme.colorScheme.error)
             if (active) {
-                OutlinedButton(onClick = { controller.cancelAdbShell() },
-                    enabled = operation?.phase == AdbShellPhase.RUNNING) {
+                OutlinedButton(onClick = { controller.cancelAdbOperation() },
+                    enabled = operation?.phase == AdbOperationPhase.RUNNING) {
                     Text(stringResource(UsbR.string.usb_adb_shell_cancel))
                 }
             } else {
-                Button(onClick = { invalidInput = !controller.runAdbShell(input) }, enabled = canRun) {
+                Button(onClick = { invalidInput = !controller.runAdbCommand(input) }, enabled = canRun) {
                     Text(stringResource(UsbR.string.usb_adb_shell_run))
                 }
             }
             operation?.let { current ->
                 val status = when (current.phase) {
-                    AdbShellPhase.RUNNING -> stringResource(UsbR.string.usb_adb_shell_running)
-                    AdbShellPhase.CANCELLING -> stringResource(UsbR.string.usb_adb_shell_cancelling)
-                    AdbShellPhase.COMPLETE -> if (current.exitCodeKnown && current.exitCode == 0)
+                    AdbOperationPhase.RUNNING -> current.message ?: stringResource(UsbR.string.usb_adb_shell_running)
+                    AdbOperationPhase.CANCELLING -> stringResource(UsbR.string.usb_adb_shell_cancelling) + " " + current.message.orEmpty()
+                    AdbOperationPhase.COMPLETE -> if (current.exitCodeKnown && current.exitCode == 0)
                         stringResource(UsbR.string.usb_adb_shell_okay)
                     else current.message.orEmpty()
-                    AdbShellPhase.FAILED -> current.message.orEmpty()
-                    AdbShellPhase.CANCELLED -> current.message
+                    AdbOperationPhase.FAILED -> current.message.orEmpty()
+                    AdbOperationPhase.CANCELLED -> current.message
                         ?: stringResource(UsbR.string.usb_adb_shell_cancelled)
                 }
                 Text("${current.input}  $status", style = MaterialTheme.typography.labelLarge)

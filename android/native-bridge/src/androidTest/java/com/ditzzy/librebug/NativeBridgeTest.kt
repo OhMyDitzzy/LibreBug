@@ -66,12 +66,23 @@ class NativeBridgeTest {
     @Test fun rejectsStaleShellSessionsAndDecodesBoundedFailureStatus() {
         assertEquals(-5, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, "id".toByteArray()))
         assertEquals(-2, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, byteArrayOf()))
-        assertEquals(-5, NativeBridge.cancelAdbShell(Long.MAX_VALUE, 1))
-        val snapshot = NativeUsbSession.adbShellSnapshot(Long.MAX_VALUE, 1)
-        assertEquals(NativeUsbSession.SHELL_FAILED, snapshot.status)
+        assertEquals(-5, NativeBridge.cancelAdbOperation(Long.MAX_VALUE, 1))
+        val snapshot = NativeUsbSession.adbOperationSnapshot(Long.MAX_VALUE, 1)
+        assertEquals(NativeUsbSession.OPERATION_FAILED, snapshot.status)
         assertFalse(snapshot.exitCodeKnown)
         assertTrue(snapshot.stdout.isEmpty())
         assertTrue(snapshot.stderr.isEmpty())
+    }
+
+    @Test fun rejectsInvalidRebootTargetsAndStaleSessions() {
+        assertEquals(-2, NativeBridge.startAdbReboot(Long.MAX_VALUE, 1, -1))
+        assertEquals(-2, NativeBridge.startAdbReboot(Long.MAX_VALUE, 1, 3))
+        for (target in AdbRebootTarget.values()) {
+            assertEquals(-5, NativeUsbSession.startAdbReboot(Long.MAX_VALUE, 1, target))
+        }
+        val snapshot = NativeUsbSession.adbOperationSnapshot(Long.MAX_VALUE, 1)
+        assertEquals(AdbRebootDelivery.NOT_STARTED, snapshot.rebootDelivery)
+        assertEquals(AdbRebootObservation.NONE, snapshot.rebootObservation)
     }
 
 }

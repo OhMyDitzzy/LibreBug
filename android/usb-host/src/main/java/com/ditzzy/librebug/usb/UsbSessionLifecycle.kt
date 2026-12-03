@@ -20,6 +20,9 @@
 
 package com.ditzzy.librebug.usb
 
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
+import com.ditzzy.librebug.nativebridge.AdbRebootObservation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -31,7 +34,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     val state = mutableState.asStateFlow()
     @Volatile private var generation = 0L
     private var pending: UsbOpenRequest? = null
-    private var nextShellOperationId = 1L
+    private var nextOperationId = 1L
 
     fun devices(candidates: List<UsbCandidate>) {
         mutableState.value = state.value.copy(devices = candidates)
@@ -42,7 +45,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         val request = UsbOpenRequest(++generation, candidate)
         pending = request
         mutableState.value = state.value.copy(selected = candidate, phase = UsbPhase.PERMISSION,
-            message = null, adbHandshakePhase = AdbHandshakePhase.NOT_STARTED, adbShell = null)
+            message = null, adbHandshakePhase = AdbHandshakePhase.NOT_STARTED, adbOperation = null)
         return request
     }
 
@@ -84,48 +87,56 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         }
     }
 
-    fun beginAdbShell(token: Long, input: String): Long? {
-        val activeShell = state.value.adbShell?.phase
+    fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL): Long? {
+        val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
             state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
             state.value.adbHandshakePhase != AdbHandshakePhase.READY ||
-            activeShell == AdbShellPhase.RUNNING || activeShell == AdbShellPhase.CANCELLING ||
-            nextShellOperationId == Long.MAX_VALUE) { return null }
-        val operationId = nextShellOperationId++
-        mutableState.value = state.value.copy(adbShell = AdbShellConsoleState(
-            operationId = operationId, input = input, phase = AdbShellPhase.RUNNING))
+            activeOperation == AdbOperationPhase.RUNNING || activeOperation == AdbOperationPhase.CANCELLING ||
+            nextOperationId == Long.MAX_VALUE) { return null }
+        val operationId = nextOperationId++
+        mutableState.value = state.value.copy(adbOperation = AdbConsoleOperation(
+            operationId = operationId, input = input, phase = AdbOperationPhase.RUNNING, kind = kind))
         return operationId
     }
 
-    fun cancelAdbShell(token: Long, operationId: Long) {
-        val operation = state.value.adbShell ?: return
+    fun cancelAdbOperation(token: Long, operationId: Long) {
+        val operation = state.value.adbOperation ?: return
         if (isCurrent(token) && operation.operationId == operationId &&
-            operation.phase == AdbShellPhase.RUNNING) {
-            mutableState.value = state.value.copy(adbShell = operation.copy(phase = AdbShellPhase.CANCELLING))
+            operation.phase == AdbOperationPhase.RUNNING) {
+            mutableState.value = state.value.copy(adbOperation = operation.copy(phase = AdbOperationPhase.CANCELLING))
         }
     }
 
-    fun adbShellCancelFailed(token: Long, operationId: Long, message: String) {
-        val operation = state.value.adbShell ?: return
+    fun adbOperationCancelFailed(token: Long, operationId: Long, message: String) {
+        val operation = state.value.adbOperation ?: return
         if (isCurrent(token) && operation.operationId == operationId &&
-            operation.phase == AdbShellPhase.CANCELLING) {
-            mutableState.value = state.value.copy(adbShell = operation.copy(
-                phase = AdbShellPhase.RUNNING, message = message))
+            operation.phase == AdbOperationPhase.CANCELLING) {
+            mutableState.value = state.value.copy(adbOperation = operation.copy(
+                phase = AdbOperationPhase.RUNNING, message = message))
         }
     }
 
-    fun updateAdbShell(token: Long, operationId: Long, stdout: String, stderr: String,
+    fun updateAdbOperation(token: Long, operationId: Long, stdout: String, stderr: String,
                        shellV2: Boolean, exitCodeKnown: Boolean, exitCode: Int,
-                       outputTruncated: Boolean, phase: AdbShellPhase, message: String? = null) {
-        val operation = state.value.adbShell ?: return
+                       outputTruncated: Boolean, phase: AdbOperationPhase, message: String? = null,
+                       rebootDelivery: AdbRebootDelivery = AdbRebootDelivery.NOT_STARTED,
+                       rebootObservation: AdbRebootObservation = AdbRebootObservation.NONE,
+                       rebootFailureObserved: Boolean = false) {
+        val operation = state.value.adbOperation ?: return
         if (!isCurrent(token) || operation.operationId != operationId) return
-        if (operation.phase !in listOf(AdbShellPhase.RUNNING, AdbShellPhase.CANCELLING)) return
-        val nextPhase = if (phase == AdbShellPhase.RUNNING &&
-            operation.phase == AdbShellPhase.CANCELLING) AdbShellPhase.CANCELLING else phase
-        mutableState.value = state.value.copy(adbShell = operation.copy(
+        if (operation.phase !in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return
+        val nextPhase = if (phase == AdbOperationPhase.RUNNING &&
+            operation.phase == AdbOperationPhase.CANCELLING) AdbOperationPhase.CANCELLING else phase
+        mutableState.value = state.value.copy(adbOperation = operation.copy(
             phase = nextPhase, stdout = stdout, stderr = stderr, shellV2 = shellV2,
             exitCodeKnown = exitCodeKnown, exitCode = exitCode,
-            outputTruncated = outputTruncated, message = message))
+            outputTruncated = outputTruncated, message = message,
+            rebootDelivery = if (rebootDelivery.ordinal > operation.rebootDelivery.ordinal)
+                rebootDelivery else operation.rebootDelivery,
+            rebootObservation = if (rebootObservation != AdbRebootObservation.NONE)
+                rebootObservation else operation.rebootObservation,
+            rebootFailureObserved = operation.rebootFailureObserved || rebootFailureObserved))
     }
 
     fun failCurrent(message: String) = fail(generation, message)
@@ -134,27 +145,38 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         if (!isCurrent(token)) return
         ++generation
         pending = null
-        val shell = state.value.adbShell?.let {
-            if (it.phase in listOf(AdbShellPhase.RUNNING, AdbShellPhase.CANCELLING))
-                it.copy(phase = AdbShellPhase.FAILED, message = message) else it
+        val operation = state.value.adbOperation?.let {
+            if (it.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING))
+                it.copy(phase = AdbOperationPhase.FAILED, message = message) else it
         }
-        mutableState.value = state.value.copy(phase = UsbPhase.ERROR, message = message, adbShell = shell)
+        mutableState.value = state.value.copy(phase = UsbPhase.ERROR, message = message, adbOperation = operation)
     }
 
-    fun disconnect(message: String?) {
+    fun disconnect(message: String?, detached: Boolean = false) {
         ++generation
         pending = null
-        val shell = state.value.adbShell?.let {
-            if (it.phase in listOf(AdbShellPhase.RUNNING, AdbShellPhase.CANCELLING))
-                it.copy(phase = AdbShellPhase.CANCELLED, message = message) else it
+        val operation = state.value.adbOperation?.let {
+            if (it.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING))
+                it.copy(phase = when {
+                    it.kind != AdbOperationKind.REBOOT -> AdbOperationPhase.CANCELLED
+                    else -> AdbOperationPhase.CANCELLING
+                }, rebootObservation = if (it.kind == AdbOperationKind.REBOOT && detached &&
+                    it.rebootDelivery == AdbRebootDelivery.SERVICE_ACCEPTED && it.stdout.isEmpty() && !it.rebootFailureObserved)
+                    AdbRebootObservation.EXPECTED_DISCONNECT else it.rebootObservation,
+                    message = message) else it
         }
-        mutableState.value = state.value.copy(phase = UsbPhase.CLOSING, message = message, adbShell = shell)
+        mutableState.value = state.value.copy(phase = UsbPhase.CLOSING, message = message, adbOperation = operation)
         closed()
     }
 
     private fun closed() {
         if (!state.value.serviceActive && state.value.phase == UsbPhase.CLOSING) {
-            mutableState.value = state.value.copy(phase = UsbPhase.IDLE, selected = null)
+            val operation = state.value.adbOperation?.let {
+                if (it.kind == AdbOperationKind.REBOOT && it.phase == AdbOperationPhase.CANCELLING)
+                    it.copy(phase = if (it.rebootObservation == AdbRebootObservation.EXPECTED_DISCONNECT)
+                        AdbOperationPhase.COMPLETE else AdbOperationPhase.FAILED) else it
+            }
+            mutableState.value = state.value.copy(phase = UsbPhase.IDLE, selected = null, adbOperation = operation)
         }
     }
 

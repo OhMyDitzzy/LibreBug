@@ -55,6 +55,7 @@ struct AdbChannelSnapshot {
     std::uint32_t remoteId = 0;
     AdbChannelState state = AdbChannelState::Opening;
     AdbChannelCloseReason closeReason = AdbChannelCloseReason::None;
+    bool openAccepted = false;
     bool writePending = false;
     bool readPending = false;
     std::size_t bufferedBytes = 0;

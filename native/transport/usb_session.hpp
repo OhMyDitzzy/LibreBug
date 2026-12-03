@@ -23,7 +23,7 @@
 #include "core/unique_fd.hpp"
 #include "transport/adb_usb_transport.hpp"
 #include "transport/adb_handshake_worker.hpp"
-#include "transport/adb_shell_operation.hpp"
+#include "transport/adb_service_operation.hpp"
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -76,8 +76,9 @@ public:
     void cancelAdbHandshake() noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
     int startAdbShell(std::string command) noexcept;
-    void cancelAdbShell() noexcept;
-    AdbShellOperationSnapshot adbShellSnapshot() const;
+    int startAdbReboot(AdbRebootTarget target) noexcept;
+    void cancelAdbOperation() noexcept;
+    AdbServiceOperationSnapshot adbOperationSnapshot() const;
     AdbChannelSubmission submitAdbChannel(AdbChannelCommand command) noexcept;
     std::optional<AdbChannelCompletion> takeAdbChannelCompletion() noexcept;
     std::optional<AdbChannelSnapshot> adbChannelSnapshot(std::uint32_t id) const noexcept;
@@ -88,10 +89,11 @@ private:
     void* handle_ = nullptr;
     std::unique_ptr<AdbUsbTransport> adbTransport_;
     std::unique_ptr<AdbHandshakeWorker> adbHandshakeWorker_;
-    std::unique_ptr<AdbShellOperation> adbShellOperation_;
+    std::unique_ptr<AdbServiceOperation> adbServiceOperation_;
     int interface_ = -1;
     int protocol_ = 0;
     bool claimed_ = false;
+    bool rawChannelOwner_ = false;
 };
 
 class UsbSessionRegistry final {
@@ -105,8 +107,9 @@ public:
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot(std::int64_t id,
                                                      std::int64_t generation) const noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
-    int cancelAdbShell(std::int64_t id, std::int64_t generation) noexcept;
-    AdbShellOperationSnapshot adbShellSnapshot(std::int64_t id,
+    int startAdbReboot(std::int64_t id, std::int64_t generation, AdbRebootTarget target) noexcept;
+    int cancelAdbOperation(std::int64_t id, std::int64_t generation) noexcept;
+    AdbServiceOperationSnapshot adbOperationSnapshot(std::int64_t id,
                                                 std::int64_t generation) const;
     AdbChannelSubmission submitAdbChannel(std::int64_t id, std::int64_t generation,
                                          AdbChannelCommand command) noexcept;

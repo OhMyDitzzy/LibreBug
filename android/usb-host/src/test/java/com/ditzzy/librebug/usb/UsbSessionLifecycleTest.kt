@@ -20,6 +20,10 @@
 
 package com.ditzzy.librebug.usb
 
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import com.ditzzy.librebug.nativebridge.AdbRebootTarget
+import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
+import com.ditzzy.librebug.nativebridge.AdbRebootObservation
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -136,28 +140,28 @@ class UsbSessionLifecycleTest {
         val request = lifecycle.begin(candidate)!!
         lifecycle.launch(request.generation)
         lifecycle.opened(request.generation)
-        assertNull(lifecycle.beginAdbShell(request.generation, "adb shell id"))
+        assertNull(lifecycle.beginAdbOperation(request.generation, "adb shell id"))
         lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
-        val first = lifecycle.beginAdbShell(request.generation, "adb shell id")!!
-        assertNull(lifecycle.beginAdbShell(request.generation, "adb shell id"))
-        lifecycle.cancelAdbShell(request.generation, first)
-        lifecycle.updateAdbShell(request.generation, first, "out", "err", true, false, 0,
-            false, AdbShellPhase.RUNNING)
-        assertEquals(AdbShellPhase.CANCELLING, lifecycle.state.value.adbShell!!.phase)
-        lifecycle.updateAdbShell(request.generation, first, "out", "err", true, false, 0,
-            false, AdbShellPhase.CANCELLED)
-        lifecycle.updateAdbShell(request.generation, first, "stale", "", true, false, 0,
-            false, AdbShellPhase.RUNNING)
-        assertEquals(AdbShellPhase.CANCELLED, lifecycle.state.value.adbShell!!.phase)
-        val second = lifecycle.beginAdbShell(request.generation, "adb shell id")!!
+        val first = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+        assertNull(lifecycle.beginAdbOperation(request.generation, "adb shell id"))
+        lifecycle.cancelAdbOperation(request.generation, first)
+        lifecycle.updateAdbOperation(request.generation, first, "out", "err", true, false, 0,
+            false, AdbOperationPhase.RUNNING)
+        assertEquals(AdbOperationPhase.CANCELLING, lifecycle.state.value.adbOperation!!.phase)
+        lifecycle.updateAdbOperation(request.generation, first, "out", "err", true, false, 0,
+            false, AdbOperationPhase.CANCELLED)
+        lifecycle.updateAdbOperation(request.generation, first, "stale", "", true, false, 0,
+            false, AdbOperationPhase.RUNNING)
+        assertEquals(AdbOperationPhase.CANCELLED, lifecycle.state.value.adbOperation!!.phase)
+        val second = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
         assertTrue(second > first)
-        lifecycle.updateAdbShell(request.generation, first, "stale", "", true, true, 0,
-            false, AdbShellPhase.COMPLETE)
-        assertEquals(second, lifecycle.state.value.adbShell!!.operationId)
+        lifecycle.updateAdbOperation(request.generation, first, "stale", "", true, true, 0,
+            false, AdbOperationPhase.COMPLETE)
+        assertEquals(second, lifecycle.state.value.adbOperation!!.operationId)
         lifecycle.disconnect("Detached")
-        lifecycle.updateAdbShell(request.generation, second, "stale", "", true, true, 0,
-            false, AdbShellPhase.COMPLETE)
-        assertEquals(AdbShellPhase.CANCELLED, lifecycle.state.value.adbShell!!.phase)
+        lifecycle.updateAdbOperation(request.generation, second, "stale", "", true, true, 0,
+            false, AdbOperationPhase.COMPLETE)
+        assertEquals(AdbOperationPhase.CANCELLED, lifecycle.state.value.adbOperation!!.phase)
     }
 
     @Test fun completedShellOutputSurvivesDisconnectAndObserverReplacement() {
@@ -166,13 +170,13 @@ class UsbSessionLifecycleTest {
         lifecycle.launch(request.generation)
         lifecycle.opened(request.generation)
         lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
-        val operation = lifecycle.beginAdbShell(request.generation, "adb shell id")!!
-        lifecycle.updateAdbShell(request.generation, operation, "output", "", false, false, 0,
-            false, AdbShellPhase.COMPLETE, "Exit code unknown")
+        val operation = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+        lifecycle.updateAdbOperation(request.generation, operation, "output", "", false, false, 0,
+            false, AdbOperationPhase.COMPLETE, "Exit code unknown")
         val replacementObserver = lifecycle.state
         lifecycle.disconnect(null)
-        assertEquals("output", replacementObserver.value.adbShell!!.stdout)
-        assertEquals(AdbShellPhase.COMPLETE, replacementObserver.value.adbShell!!.phase)
+        assertEquals("output", replacementObserver.value.adbOperation!!.stdout)
+        assertEquals(AdbOperationPhase.COMPLETE, replacementObserver.value.adbOperation!!.phase)
     }
 
     @Test fun consoleParserOnlyAcceptsExplicitBoundedShellCommands() {
@@ -187,6 +191,93 @@ class UsbSessionLifecycleTest {
         assertNull(parseAdbShellInput("adb shell " + "é".repeat(2042)))
         assertNull(parseAdbShellInput("adb shell " + "x".repeat(4083)))
         assertEquals(4082, parseAdbShellInput("adb shell " + "x".repeat(4082))!!.length)
+    }
+
+    @Test fun rebootParserAllowsOnlyThreeExplicitTargets() {
+        assertEquals(AdbRebootTarget.NORMAL, (parseAdbConsoleInput("adb reboot") as AdbConsoleCommand.Reboot).target)
+        assertEquals(AdbRebootTarget.BOOTLOADER,
+            (parseAdbConsoleInput("adb reboot bootloader") as AdbConsoleCommand.Reboot).target)
+        assertEquals(AdbRebootTarget.RECOVERY,
+            (parseAdbConsoleInput("adb reboot recovery") as AdbConsoleCommand.Reboot).target)
+        for (input in listOf("adb reboot fastboot", "adb reboot normal", "adb reboot recovery extra",
+                "adb reboot; id", "adb reboot\n", "adb reboot\u0000", "adb reboot ", "reboot")) {
+            assertNull(input, parseAdbConsoleInput(input))
+        }
+        assertEquals("reboot", (parseAdbConsoleInput("adb shell reboot") as AdbConsoleCommand.Shell).command)
+    }
+
+    @Test fun rebootDetachKeepsEvidenceAndWaitsForNativeCleanup() {
+        for (delivery in AdbRebootDelivery.values()) {
+            val lifecycle = lifecycle()
+            val request = lifecycle.begin(candidate)!!
+            assertTrue(lifecycle.launch(request.generation))
+            lifecycle.opened(request.generation)
+            lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+            val operation = lifecycle.beginAdbOperation(request.generation, "adb reboot", AdbOperationKind.REBOOT)!!
+            assertNull(lifecycle.beginAdbOperation(request.generation, "adb shell id"))
+            lifecycle.updateAdbOperation(request.generation, operation, "", "", false, false, 0, false,
+                AdbOperationPhase.RUNNING, rebootDelivery = delivery)
+            lifecycle.disconnect("Target mode unverified", detached = true)
+            assertEquals(UsbPhase.CLOSING, lifecycle.state.value.phase)
+            assertEquals(AdbOperationPhase.CANCELLING, lifecycle.state.value.adbOperation!!.phase)
+            assertFalse(lifecycle.state.value.canConnect)
+            lifecycle.serviceDestroyed(request.generation, "closed")
+            val result = lifecycle.state.value.adbOperation!!
+            assertEquals(if (delivery == AdbRebootDelivery.SERVICE_ACCEPTED) AdbOperationPhase.COMPLETE
+                else AdbOperationPhase.FAILED, result.phase)
+            assertEquals(delivery, result.rebootDelivery)
+            assertFalse(result.exitCodeKnown)
+            assertEquals(UsbPhase.IDLE, lifecycle.state.value.phase)
+            // Neither an old callback nor a new attachment proves the boot mode.
+            lifecycle.updateAdbOperation(request.generation, operation, "stale", "", true, true, 0, false,
+                AdbOperationPhase.COMPLETE)
+            assertEquals(result, lifecycle.state.value.adbOperation)
+            lifecycle.devices(listOf(candidate.copy(attachment = 2)))
+            assertEquals(result, lifecycle.state.value.adbOperation)
+        }
+    }
+
+    @Test fun rebootCancelAndUnexpectedDisconnectPreserveUncertainty() {
+        for ((diagnostics, failed) in listOf("" to false, "reboot failed" to false, "" to true)) {
+            val lifecycle = lifecycle()
+            val request = lifecycle.begin(candidate)!!
+            lifecycle.launch(request.generation)
+            lifecycle.opened(request.generation)
+            lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+            val operation = lifecycle.beginAdbOperation(request.generation, "adb reboot recovery", AdbOperationKind.REBOOT)!!
+            lifecycle.cancelAdbOperation(request.generation, operation)
+            lifecycle.updateAdbOperation(request.generation, operation, diagnostics, "", false, false, 0, false,
+                AdbOperationPhase.RUNNING, rebootDelivery = AdbRebootDelivery.SERVICE_ACCEPTED,
+                rebootFailureObserved = failed)
+            assertEquals(AdbOperationPhase.CANCELLING, lifecycle.state.value.adbOperation!!.phase)
+            lifecycle.disconnect("Stopped locally; target state unverified", detached = diagnostics.isNotEmpty() || failed)
+            lifecycle.serviceDestroyed(request.generation, "closed")
+            assertEquals(AdbOperationPhase.FAILED, lifecycle.state.value.adbOperation!!.phase)
+            assertEquals(AdbRebootObservation.NONE, lifecycle.state.value.adbOperation!!.rebootObservation)
+            assertEquals(AdbRebootDelivery.SERVICE_ACCEPTED, lifecycle.state.value.adbOperation!!.rebootDelivery)
+        }
+    }
+
+    @Test fun rebootEvidenceCannotRegressOrEnterAnotherOperation() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val first = lifecycle.beginAdbOperation(request.generation, "adb reboot", AdbOperationKind.REBOOT)!!
+        lifecycle.updateAdbOperation(request.generation, first, "", "", false, false, 0, false,
+            AdbOperationPhase.RUNNING, rebootDelivery = AdbRebootDelivery.SERVICE_ACCEPTED)
+        lifecycle.updateAdbOperation(request.generation, first, "", "", false, false, 0, false,
+            AdbOperationPhase.RUNNING, rebootDelivery = AdbRebootDelivery.SENT)
+        assertEquals(AdbRebootDelivery.SERVICE_ACCEPTED, lifecycle.state.value.adbOperation!!.rebootDelivery)
+        lifecycle.updateAdbOperation(request.generation, first, "", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE, rebootObservation = AdbRebootObservation.PEER_CLOSED)
+        val second = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+        lifecycle.updateAdbOperation(request.generation, first, "stale", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE, rebootDelivery = AdbRebootDelivery.SERVICE_ACCEPTED)
+        assertEquals(second, lifecycle.state.value.adbOperation!!.operationId)
+        assertEquals(AdbOperationKind.SHELL, lifecycle.state.value.adbOperation!!.kind)
+        assertEquals(AdbRebootDelivery.NOT_STARTED, lifecycle.state.value.adbOperation!!.rebootDelivery)
     }
 
 }

@@ -35,11 +35,13 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import com.ditzzy.librebug.nativebridge.NativeAdbShellSnapshot
+import com.ditzzy.librebug.nativebridge.NativeAdbOperationSnapshot
 import com.ditzzy.librebug.nativebridge.NativeUsbSession
 import com.ditzzy.librebug.usb.AdbHandshakePhase
 import com.ditzzy.librebug.usb.AdbIdentityStore
-import com.ditzzy.librebug.usb.AdbShellPhase
+import com.ditzzy.librebug.usb.AdbOperationPhase
+import com.ditzzy.librebug.usb.AdbConsoleCommand
+import com.ditzzy.librebug.usb.parseAdbConsoleInput
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbOpenRequest
 import com.ditzzy.librebug.usb.UsbProtocol
@@ -55,11 +57,13 @@ class UsbSessionService : Service() {
     @Volatile private var destroyed = false
     @Volatile private var closing = false
     @Volatile private var openingToken = -1L
-    @Volatile private var cancelledShellOperationId = 0L
-    private var activeShellOperationId = 0L
-    private val shellUpdateLock = Any()
-    private var shellUpdatePosted = false
-    private var pendingShellUpdate: (() -> Unit)? = null
+    @Volatile private var cancelledOperationId = 0L
+    private var activeOperationId = 0L
+    @Volatile private var nativeStartedOperationId = 0L
+    private val operationStartLock = Any()
+    private val operationUpdateLock = Any()
+    private var operationUpdatePosted = false
+    private var pendingOperationUpdate: (() -> Unit)? = null
     private var pollingLease: Lease? = null
     private var lastHandshakeNotification = Int.MIN_VALUE
 
@@ -112,7 +116,13 @@ class UsbSessionService : Service() {
     override fun onCreate() {
         super.onCreate()
         controller = UsbHostController.get(this)
-        controller.serviceCreated(::closeConnection)
+        controller.serviceCreated(::closeConnection) {
+            synchronized(operationStartLock) {
+                lease?.takeIf { nativeStartedOperationId == activeOperationId && activeOperationId > 0 }?.let {
+                    activeOperationId to NativeUsbSession.adbOperationSnapshot(it.id, it.generation)
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.usb_notification_channel), NotificationManager.IMPORTANCE_LOW))
     }
@@ -121,12 +131,12 @@ class UsbSessionService : Service() {
         val token = intent?.getLongExtra(EXTRA_GENERATION, -1) ?: -1
         if (intent != null) {
             when (intent.action) {
-                ACTION_RUN_ADB_SHELL -> {
-                    startShellOperation(intent, token)
+                ACTION_RUN_ADB_OPERATION -> {
+                    startOperation(intent, token)
                     return START_NOT_STICKY
                 }
-                ACTION_CANCEL_ADB_SHELL -> {
-                    cancelShellOperation(intent, token)
+                ACTION_CANCEL_ADB_OPERATION -> {
+                    cancelOperation(intent, token)
                     return START_NOT_STICKY
                 }
             }
@@ -155,59 +165,76 @@ class UsbSessionService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startShellOperation(intent: Intent, token: Long) {
-        val operationId = intent.getLongExtra(EXTRA_SHELL_OPERATION_ID, -1)
-        val command = intent.getStringExtra(EXTRA_SHELL_COMMAND)
+    private fun startOperation(intent: Intent, token: Long) {
+        val operationId = intent.getLongExtra(EXTRA_OPERATION_ID, -1)
+        val command = intent.getStringExtra(EXTRA_COMMAND_INPUT)?.let(::parseAdbConsoleInput)
         val current = lease
-        if (destroyed || operationId <= 0 || command.isNullOrBlank() || token != openingToken || closing ||
+        if (destroyed || operationId <= 0 || command == null || token != openingToken || closing ||
             current == null || current.generation != token || !controller.isCurrent(token) ||
             controller.state.value.adbHandshakePhase != AdbHandshakePhase.READY) {
             if (operationId > 0) {
-                controller.adbShellFailed(token, operationId, getString(R.string.usb_adb_shell_not_ready))
+                controller.adbOperationFailed(token, operationId, getString(R.string.usb_adb_shell_not_ready))
             }
             return
         }
-        if (controller.state.value.adbShell?.operationId != operationId ||
-            activeShellOperationId == operationId) return
-        cancelledShellOperationId = if (controller.state.value.adbShell?.phase ==
-            AdbShellPhase.CANCELLING) operationId else 0L
-        activeShellOperationId = operationId
-        worker.execute { runShellOperation(current, operationId, command) }
+        val operation = controller.state.value.adbOperation
+        if (operation?.operationId != operationId || operation.kind != command.kind ||
+            operation.input != intent.getStringExtra(EXTRA_COMMAND_INPUT) || activeOperationId == operationId) return
+        cancelledOperationId = if (controller.state.value.adbOperation?.phase ==
+            AdbOperationPhase.CANCELLING) operationId else 0L
+        activeOperationId = operationId
+        worker.execute { runOperation(current, operationId, command) }
     }
 
-    private fun cancelShellOperation(intent: Intent, token: Long) {
-        val operationId = intent.getLongExtra(EXTRA_SHELL_OPERATION_ID, -1)
+    private fun cancelOperation(intent: Intent, token: Long) {
+        val operationId = intent.getLongExtra(EXTRA_OPERATION_ID, -1)
         val current = lease ?: return
-        if (operationId <= 0 || operationId != activeShellOperationId || current.generation != token ||
+        if (operationId <= 0 || operationId != activeOperationId || current.generation != token ||
             !controller.isCurrent(token)) return
-        cancelledShellOperationId = operationId
-        try { NativeUsbSession.cancelAdbShell(current.id, current.generation) }
-        catch (error: RuntimeException) { Log.w(TAG, "Could not request shell cancellation", error) }
-        catch (_: LinkageError) { }
+        synchronized(operationStartLock) {
+            cancelledOperationId = operationId
+            if (nativeStartedOperationId == operationId) {
+                try { NativeUsbSession.cancelAdbOperation(current.id, current.generation) }
+                catch (error: RuntimeException) { Log.w(TAG, "Could not request operation cancellation", error) }
+                catch (_: LinkageError) { }
+            }
+        }
     }
 
-    private fun runShellOperation(current: Lease, operationId: Long, command: String) {
+    private fun runOperation(current: Lease, operationId: Long, command: AdbConsoleCommand) {
         if (destroyed || closing || !controller.isCurrent(current.generation)) return
         val start = try {
-            NativeUsbSession.startAdbShell(current.id, current.generation, command)
+            synchronized(operationStartLock) {
+                if (cancelledOperationId == operationId || destroyed || closing ||
+                    !controller.isCurrent(current.generation)) {
+                    postOperationUpdate { controller.adbOperationCancelledBeforeStart(current.generation, operationId) }
+                    return
+                }
+                val result = when (command) {
+                    is AdbConsoleCommand.Shell -> NativeUsbSession.startAdbShell(current.id, current.generation, command.command)
+                    is AdbConsoleCommand.Reboot -> NativeUsbSession.startAdbReboot(current.id, current.generation, command.target)
+                }
+                if (result == 0) nativeStartedOperationId = operationId
+                result
+            }
         } catch (error: RuntimeException) {
-            Log.e(TAG, "Could not start ADB shell operation generation=${current.generation}", error)
-            postShellFailure(current.generation, operationId,
+            Log.e(TAG, "Could not start ADB operation generation=${current.generation}", error)
+            postOperationFailure(current.generation, operationId,
                 getString(R.string.usb_adb_shell_start_failed, -1))
             return
         } catch (_: LinkageError) {
-            postShellFailure(current.generation, operationId,
+            postOperationFailure(current.generation, operationId,
                 getString(R.string.usb_adb_shell_start_failed, -1))
             return
         }
         if (start != 0) {
-            postShellFailure(current.generation, operationId,
+            postOperationFailure(current.generation, operationId,
                 getString(R.string.usb_adb_shell_start_failed, start))
             return
         }
 
-        if (cancelledShellOperationId == operationId) {
-            try { NativeUsbSession.cancelAdbShell(current.id, current.generation) }
+        if (cancelledOperationId == operationId) {
+            try { NativeUsbSession.cancelAdbOperation(current.id, current.generation) }
             catch (_: RuntimeException) { }
             catch (_: LinkageError) { }
         }
@@ -215,66 +242,71 @@ class UsbSessionService : Service() {
         var lastStdoutSize = -1
         var lastStderrSize = -1
         var lastTruncated = false
+        var lastDelivery = -1
+        var lastObservation = -1
         while (!destroyed && !closing && controller.isCurrent(current.generation)) {
             val snapshot = try {
-                NativeUsbSession.adbShellSnapshot(current.id, current.generation)
+                NativeUsbSession.adbOperationSnapshot(current.id, current.generation)
             } catch (error: RuntimeException) {
-                Log.e(TAG, "Could not read ADB shell status generation=${current.generation}", error)
-                postShellFailure(current.generation, operationId,
+                Log.e(TAG, "Could not read ADB operation status generation=${current.generation}", error)
+                postOperationFailure(current.generation, operationId,
                     getString(R.string.usb_adb_shell_status_failed))
                 return
             } catch (_: LinkageError) {
-                postShellFailure(current.generation, operationId,
+                postOperationFailure(current.generation, operationId,
                     getString(R.string.usb_adb_shell_status_failed))
                 return
             }
 
             if (snapshot.status != lastStatus || snapshot.stdout.size != lastStdoutSize ||
-                snapshot.stderr.size != lastStderrSize || snapshot.outputTruncated != lastTruncated) {
-                postShellSnapshot(current.generation, operationId, snapshot)
+                snapshot.stderr.size != lastStderrSize || snapshot.outputTruncated != lastTruncated ||
+                snapshot.rebootDelivery.ordinal != lastDelivery || snapshot.rebootObservation.ordinal != lastObservation) {
+                postOperationSnapshot(current.generation, operationId, snapshot)
                 lastStatus = snapshot.status
                 lastStdoutSize = snapshot.stdout.size
                 lastStderrSize = snapshot.stderr.size
                 lastTruncated = snapshot.outputTruncated
+                lastDelivery = snapshot.rebootDelivery.ordinal
+                lastObservation = snapshot.rebootObservation.ordinal
             }
-            if (snapshot.status in listOf(NativeUsbSession.SHELL_COMPLETE,
-                    NativeUsbSession.SHELL_FAILED, NativeUsbSession.SHELL_CANCELLED)) return
-            try { Thread.sleep(SHELL_POLL_INTERVAL_MS) }
+            if (snapshot.status in listOf(NativeUsbSession.OPERATION_COMPLETE,
+                    NativeUsbSession.OPERATION_FAILED, NativeUsbSession.OPERATION_CANCELLED)) return
+            try { Thread.sleep(OPERATION_POLL_INTERVAL_MS) }
             catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                try { NativeUsbSession.cancelAdbShell(current.id, current.generation) } catch (_: RuntimeException) {}
+                try { NativeUsbSession.cancelAdbOperation(current.id, current.generation) } catch (_: RuntimeException) {}
                 return
             }
         }
     }
 
-    private fun postShellSnapshot(generation: Long, operationId: Long,
-                                  snapshot: NativeAdbShellSnapshot) {
-        postShellUpdate {
+    private fun postOperationSnapshot(generation: Long, operationId: Long,
+                                  snapshot: NativeAdbOperationSnapshot) {
+        postOperationUpdate {
             if (!destroyed && controller.isCurrent(generation)) {
-                controller.adbShellSnapshot(generation, operationId, snapshot)
+                controller.adbOperationSnapshot(generation, operationId, snapshot)
             }
         }
     }
 
-    private fun postShellFailure(generation: Long, operationId: Long, message: String) {
-        postShellUpdate {
+    private fun postOperationFailure(generation: Long, operationId: Long, message: String) {
+        postOperationUpdate {
             if (!destroyed && controller.isCurrent(generation)) {
-                controller.adbShellFailed(generation, operationId, message)
+                controller.adbOperationFailed(generation, operationId, message)
             }
         }
     }
 
-    private fun postShellUpdate(update: () -> Unit) {
-        synchronized(shellUpdateLock) {
-            pendingShellUpdate = update
-            if (shellUpdatePosted) return
-            shellUpdatePosted = true
+    private fun postOperationUpdate(update: () -> Unit) {
+        synchronized(operationUpdateLock) {
+            pendingOperationUpdate = update
+            if (operationUpdatePosted) return
+            operationUpdatePosted = true
         }
         main.post {
-            val latest = synchronized(shellUpdateLock) {
-                shellUpdatePosted = false
-                pendingShellUpdate.also { pendingShellUpdate = null }
+            val latest = synchronized(operationUpdateLock) {
+                operationUpdatePosted = false
+                pendingOperationUpdate.also { pendingOperationUpdate = null }
             }
             latest?.invoke()
         }
@@ -364,7 +396,7 @@ class UsbSessionService : Service() {
         Log.i(TAG, "Closing USB session generation=$openingToken")
         closing = true
         lease?.let { current ->
-            try { NativeUsbSession.cancelAdbShell(current.id, current.generation) }
+            try { NativeUsbSession.cancelAdbOperation(current.id, current.generation) }
             catch (_: RuntimeException) { }
         }
         worker.execute {
@@ -430,10 +462,10 @@ class UsbSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     companion object {
         const val EXTRA_GENERATION = "com.ditzzy.librebug.GENERATION"
-        const val EXTRA_SHELL_OPERATION_ID = "com.ditzzy.librebug.SHELL_OPERATION_ID"
-        const val EXTRA_SHELL_COMMAND = "com.ditzzy.librebug.SHELL_COMMAND"
-        const val ACTION_RUN_ADB_SHELL = "com.ditzzy.librebug.action.RUN_ADB_SHELL"
-        const val ACTION_CANCEL_ADB_SHELL = "com.ditzzy.librebug.action.CANCEL_ADB_SHELL"
+        const val EXTRA_OPERATION_ID = "com.ditzzy.librebug.OPERATION_ID"
+        const val EXTRA_COMMAND_INPUT = "com.ditzzy.librebug.COMMAND_INPUT"
+        const val ACTION_RUN_ADB_OPERATION = "com.ditzzy.librebug.action.RUN_ADB_OPERATION"
+        const val ACTION_CANCEL_ADB_OPERATION = "com.ditzzy.librebug.action.CANCEL_ADB_OPERATION"
         private const val TAG = "LibreBugUsb"
         private const val CHANNEL = "usb_connection"
         private const val NOTIFICATION = 1
@@ -443,6 +475,6 @@ class UsbSessionService : Service() {
         private const val HANDSHAKE_READY = 3
         private const val HANDSHAKE_FAILED = 4
         private const val HANDSHAKE_CANCELLED = 5
-        private const val SHELL_POLL_INTERVAL_MS = 100L
+        private const val OPERATION_POLL_INTERVAL_MS = 100L
     }
 }

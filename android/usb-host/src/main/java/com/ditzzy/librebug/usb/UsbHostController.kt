@@ -32,7 +32,11 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.service.UsbSessionService
-import com.ditzzy.librebug.nativebridge.NativeAdbShellSnapshot
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import com.ditzzy.librebug.nativebridge.AdbRebootTarget
+import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
+import com.ditzzy.librebug.nativebridge.AdbRebootObservation
+import com.ditzzy.librebug.nativebridge.NativeAdbOperationSnapshot
 import com.ditzzy.librebug.nativebridge.NativeUsbSession
 import com.ditzzy.librebug.usbhost.R
 
@@ -44,6 +48,7 @@ class UsbHostController private constructor(private val context: Context) {
     private val attachments = UsbAttachmentRegistry()
     private var permissionIntent: PendingIntent? = null
     private var closeSession: (() -> Unit)? = null
+    private var operationSnapshot: (() -> Pair<Long, NativeAdbOperationSnapshot>?)? = null
 
     private val usbEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -52,7 +57,7 @@ class UsbHostController private constructor(private val context: Context) {
                 Log.w(TAG, "USB detached device=${device.deviceName} vid=${device.vendorId} pid=${device.productId} selected=${state.value.selected?.deviceName}")
                 attachments.detached(device.deviceName)
                 if (state.value.selected?.deviceName == device.deviceName) {
-                    disconnect(context.getString(R.string.usb_detached_broadcast))
+                    disconnect(context.getString(R.string.usb_detached_broadcast), detached = true)
                 }
             } else if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
                 // A repeated attach notification must not close the live session.
@@ -99,7 +104,7 @@ class UsbHostController private constructor(private val context: Context) {
             if (selected != null && state.value.busy && state.value.phase != UsbPhase.CLOSING &&
                 candidates.none { it == selected }) {
                 Log.w(TAG, "Selected interface disappeared device=${selected.deviceName} interface=${selected.spec.number} protocol=${selected.spec.protocol.label}")
-                disconnect(context.getString(R.string.usb_interface_disappeared))
+                disconnect(context.getString(R.string.usb_interface_disappeared), detached = true)
             }
         } catch (error: RuntimeException) {
             Log.e(TAG, "USB enumeration failed", error)
@@ -170,103 +175,154 @@ class UsbHostController private constructor(private val context: Context) {
         cancelPermission()
         lifecycle.fail(token, message)
     }
-    fun disconnect(message: String? = null) {
+    fun disconnect(message: String? = null, detached: Boolean = false) {
         cancelPermission()
-        lifecycle.disconnect(message)
+        var snapshotUnavailable = false
+        try { operationSnapshot?.invoke()?.let { (id, snapshot) ->
+            adbOperationSnapshot(lifecycle.currentGeneration(), id, snapshot)
+        } } catch (_: RuntimeException) { snapshotUnavailable = true }
+        catch (_: LinkageError) { snapshotUnavailable = true }
+        if (snapshotUnavailable) {
+            state.value.adbOperation?.takeIf { it.kind == AdbOperationKind.REBOOT }?.let {
+                lifecycle.updateAdbOperation(lifecycle.currentGeneration(), it.operationId, it.stdout, it.stderr,
+                    false, false, 0, it.outputTruncated, it.phase,
+                    rebootDelivery = AdbRebootDelivery.MAY_HAVE_BEEN_SENT, rebootFailureObserved = true)
+            }
+        }
+        val operation = state.value.adbOperation
+        val rebootMessage = if (operation?.kind == AdbOperationKind.REBOOT &&
+            operation.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) {
+            getRebootMessage(operation.rebootDelivery, if (detached &&
+                operation.rebootDelivery == AdbRebootDelivery.SERVICE_ACCEPTED && operation.stdout.isEmpty() &&
+                !operation.rebootFailureObserved)
+                AdbRebootObservation.EXPECTED_DISCONNECT else AdbRebootObservation.NONE)
+        } else message
+        lifecycle.disconnect(rebootMessage, detached)
         closeSession?.invoke()
     }
 
-    fun runAdbShell(input: String): Boolean {
-        val command = parseAdbShellInput(input) ?: return false
+    fun runAdbCommand(input: String): Boolean {
+        val command = parseAdbConsoleInput(input) ?: return false
         val token = lifecycle.currentGeneration()
-        val operationId = lifecycle.beginAdbShell(token, input) ?: return false
+        val operationId = lifecycle.beginAdbOperation(token, input, command.kind) ?: return false
         val intent = Intent(context, UsbSessionService::class.java)
-            .setAction(UsbSessionService.ACTION_RUN_ADB_SHELL)
+            .setAction(UsbSessionService.ACTION_RUN_ADB_OPERATION)
             .putExtra(UsbSessionService.EXTRA_GENERATION, token)
-            .putExtra(UsbSessionService.EXTRA_SHELL_OPERATION_ID, operationId)
-            .putExtra(UsbSessionService.EXTRA_SHELL_COMMAND, command)
+            .putExtra(UsbSessionService.EXTRA_OPERATION_ID, operationId)
+            .putExtra(UsbSessionService.EXTRA_COMMAND_INPUT, input)
         return try {
             checkNotNull(context.startService(intent))
             true
         } catch (_: RuntimeException) {
-            val operation = state.value.adbShell
+            val operation = state.value.adbOperation
             if (operation?.operationId == operationId) {
-                lifecycle.updateAdbShell(token, operationId, operation.stdout, operation.stderr,
+                lifecycle.updateAdbOperation(token, operationId, operation.stdout, operation.stderr,
                     operation.shellV2, operation.exitCodeKnown, operation.exitCode,
-                    operation.outputTruncated, AdbShellPhase.FAILED,
+                    operation.outputTruncated, AdbOperationPhase.FAILED,
                     context.getString(R.string.usb_adb_shell_service_failed))
             }
             false
         }
     }
 
-    fun cancelAdbShell(): Boolean {
-        val operation = state.value.adbShell ?: return false
-        if (operation.phase != AdbShellPhase.RUNNING) return false
+    fun cancelAdbOperation(): Boolean {
+        val operation = state.value.adbOperation ?: return false
+        if (operation.phase != AdbOperationPhase.RUNNING) return false
         val token = lifecycle.currentGeneration()
-        lifecycle.cancelAdbShell(token, operation.operationId)
+        lifecycle.cancelAdbOperation(token, operation.operationId)
         return try {
             checkNotNull(context.startService(Intent(context, UsbSessionService::class.java)
-                .setAction(UsbSessionService.ACTION_CANCEL_ADB_SHELL)
+                .setAction(UsbSessionService.ACTION_CANCEL_ADB_OPERATION)
                 .putExtra(UsbSessionService.EXTRA_GENERATION, token)
-                .putExtra(UsbSessionService.EXTRA_SHELL_OPERATION_ID, operation.operationId)))
+                .putExtra(UsbSessionService.EXTRA_OPERATION_ID, operation.operationId)))
             true
         } catch (_: RuntimeException) {
-            lifecycle.adbShellCancelFailed(token, operation.operationId,
+            lifecycle.adbOperationCancelFailed(token, operation.operationId,
                 context.getString(R.string.usb_adb_shell_cancel_failed))
             false
         }
     }
 
-    internal fun adbShellSnapshot(token: Long, operationId: Long, snapshot: NativeAdbShellSnapshot) {
-        val current = state.value.adbShell ?: return
+    internal fun adbOperationSnapshot(token: Long, operationId: Long, snapshot: NativeAdbOperationSnapshot) {
+        val current = state.value.adbOperation ?: return
         if (current.operationId != operationId || !isCurrent(token)) return
-        val phase: AdbShellPhase
+        val phase: AdbOperationPhase
         val message: String?
+        if (current.kind != snapshot.kind) return
         when (snapshot.status) {
-            NativeUsbSession.SHELL_RUNNING, NativeUsbSession.SHELL_IDLE -> {
-                phase = if (current.phase == AdbShellPhase.CANCELLING) AdbShellPhase.CANCELLING
-                    else AdbShellPhase.RUNNING
+            NativeUsbSession.OPERATION_RUNNING, NativeUsbSession.OPERATION_IDLE -> {
+                phase = if (current.phase == AdbOperationPhase.CANCELLING) AdbOperationPhase.CANCELLING
+                    else AdbOperationPhase.RUNNING
                 message = null
             }
-            NativeUsbSession.SHELL_COMPLETE -> {
+            NativeUsbSession.OPERATION_COMPLETE -> {
                 phase = if (snapshot.exitCodeKnown && snapshot.exitCode != 0)
-                    AdbShellPhase.FAILED else AdbShellPhase.COMPLETE
+                    AdbOperationPhase.FAILED else AdbOperationPhase.COMPLETE
                 message = if (!snapshot.shellV2) context.getString(R.string.usb_adb_shell_legacy_exit_unknown)
                     else context.getString(R.string.usb_adb_shell_exit_code, snapshot.exitCode)
             }
-            NativeUsbSession.SHELL_CANCELLED -> {
-                phase = AdbShellPhase.CANCELLED
+            NativeUsbSession.OPERATION_CANCELLED -> {
+                phase = AdbOperationPhase.CANCELLED
                 message = context.getString(R.string.usb_adb_shell_cancelled)
             }
             else -> {
-                phase = AdbShellPhase.FAILED
+                phase = AdbOperationPhase.FAILED
                 message = context.getString(R.string.usb_adb_shell_failed,
                     snapshot.error, snapshot.channelError, snapshot.streamError, snapshot.decoderError)
             }
         }
-        lifecycle.updateAdbShell(token, operationId,
+        val operationMessage = if (snapshot.kind == AdbOperationKind.REBOOT) {
+            val detail = getRebootMessage(snapshot.rebootDelivery, snapshot.rebootObservation)
+            when (phase) {
+                AdbOperationPhase.FAILED -> context.getString(R.string.usb_adb_reboot_failed, detail,
+                    snapshot.error, snapshot.channelError, snapshot.streamError)
+                AdbOperationPhase.CANCELLED -> context.getString(R.string.usb_adb_reboot_cancelled, detail)
+                else -> detail
+            }
+        } else message
+        lifecycle.updateAdbOperation(token, operationId,
             String(snapshot.stdout, Charsets.UTF_8), String(snapshot.stderr, Charsets.UTF_8),
             snapshot.shellV2, snapshot.exitCodeKnown, snapshot.exitCode,
-            snapshot.outputTruncated, phase, message)
+            snapshot.outputTruncated, phase, operationMessage, snapshot.rebootDelivery, snapshot.rebootObservation,
+            rebootFailureObserved = snapshot.error != 0)
     }
 
-    internal fun adbShellFailed(token: Long, operationId: Long, message: String) {
-        val current = state.value.adbShell ?: return
+    private fun getRebootMessage(delivery: AdbRebootDelivery, observation: AdbRebootObservation): String =
+        context.getString(when {
+            observation == AdbRebootObservation.EXPECTED_DISCONNECT -> R.string.usb_adb_reboot_detached
+            observation == AdbRebootObservation.PEER_CLOSED -> R.string.usb_adb_reboot_closed
+            delivery == AdbRebootDelivery.SERVICE_ACCEPTED -> R.string.usb_adb_reboot_accepted
+            delivery == AdbRebootDelivery.SENT -> R.string.usb_adb_reboot_sent
+            delivery == AdbRebootDelivery.MAY_HAVE_BEEN_SENT -> R.string.usb_adb_reboot_uncertain
+            else -> R.string.usb_adb_reboot_not_started
+        })
+
+    internal fun adbOperationCancelledBeforeStart(token: Long, operationId: Long) {
+        val current = state.value.adbOperation ?: return
+        lifecycle.updateAdbOperation(token, operationId, "", "", false, false, 0, false,
+            AdbOperationPhase.CANCELLED, if (current.kind == AdbOperationKind.REBOOT)
+                getRebootMessage(AdbRebootDelivery.NOT_STARTED, AdbRebootObservation.NONE)
+            else context.getString(R.string.usb_adb_shell_cancelled))
+    }
+
+    internal fun adbOperationFailed(token: Long, operationId: Long, message: String) {
+        val current = state.value.adbOperation ?: return
         if (current.operationId != operationId || !isCurrent(token)) return
-        lifecycle.updateAdbShell(token, operationId, current.stdout, current.stderr,
+        lifecycle.updateAdbOperation(token, operationId, current.stdout, current.stderr,
             current.shellV2, current.exitCodeKnown, current.exitCode,
-            current.outputTruncated, AdbShellPhase.FAILED, message)
+            current.outputTruncated, AdbOperationPhase.FAILED, message)
     }
     private fun cancelPermission() {
         permissionIntent?.cancel()
         permissionIntent = null
     }
-    internal fun serviceCreated(close: () -> Unit) {
+    internal fun serviceCreated(close: () -> Unit, snapshot: () -> Pair<Long, NativeAdbOperationSnapshot>?) {
         closeSession = close
+        operationSnapshot = snapshot
     }
     internal fun serviceDestroyed(token: Long) {
         closeSession = null
+        operationSnapshot = null
         lifecycle.serviceDestroyed(token, context.getString(R.string.usb_service_stopped))
     }
     private val permissionAction get() = "${context.packageName}.USB_PERMISSION"
@@ -289,4 +345,20 @@ internal fun parseAdbShellInput(input: String): String? {
     if (input.length > 8192 || input.any { it == '\u0000' || it == '\n' || it == '\r' }) return null
     val command = input.removePrefix("adb shell ").takeIf { input.startsWith("adb shell ") }?.trim()
     return command?.takeIf { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= MAX_ADB_SHELL_COMMAND_BYTES }
+}
+
+internal sealed class AdbConsoleCommand(val kind: AdbOperationKind) {
+    class Shell(val command: String) : AdbConsoleCommand(AdbOperationKind.SHELL)
+    class Reboot(val target: AdbRebootTarget) : AdbConsoleCommand(AdbOperationKind.REBOOT)
+}
+
+internal fun parseAdbConsoleInput(input: String): AdbConsoleCommand? {
+    val target = when (input) {
+        "adb reboot" -> AdbRebootTarget.NORMAL
+        "adb reboot bootloader" -> AdbRebootTarget.BOOTLOADER
+        "adb reboot recovery" -> AdbRebootTarget.RECOVERY
+        else -> null
+    }
+    if (target != null) return AdbConsoleCommand.Reboot(target)
+    return parseAdbShellInput(input)?.let { AdbConsoleCommand.Shell(it) }
 }

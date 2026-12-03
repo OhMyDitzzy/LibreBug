@@ -118,7 +118,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Run USB lifecycle and shell parser unit tests
+      - name: Run USB lifecycle and ADB command parser unit tests
         run: ./gradlew --no-daemon --max-workers=2 --console=plain :usb-host:testDebugUnitTest
 
       - name: Upload USB host unit test reports
