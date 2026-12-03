@@ -156,16 +156,36 @@ void testPeerVersionAndBannerValidation() {
     auto malformedBanner = peerConnect();
     malformedBanner.payload.insert(malformedBanner.payload.end() - 1, 0);
     malformedBanner.header.dataLength = static_cast<std::uint32_t>(malformedBanner.payload.size());
-    CHECK(second.receive(malformedBanner, &outbound) == AdbHandshakeError::InvalidPeerBanner);
+    CHECK(second.receive(malformedBanner, &outbound) ==
+          AdbHandshakeError::InvalidPeerBannerEncoding);
     CHECK(second.state() == AdbHandshakeState::Failed);
 
     TestIdentity thirdIdentity;
     AdbHandshake third(thirdIdentity);
     CHECK(third.start(&outbound) == AdbHandshakeError::None);
     auto wrongBanner = peerConnect();
-    wrongBanner.payload[0] = 'h';
-    CHECK(third.receive(wrongBanner, &outbound) == AdbHandshakeError::InvalidPeerBanner);
+    wrongBanner.payload = {'d', 'e', 'v', 'i', 'c', 'e', ':', 'x', 0};
+    wrongBanner.header.dataLength = static_cast<std::uint32_t>(wrongBanner.payload.size());
+    CHECK(third.receive(wrongBanner, &outbound) == AdbHandshakeError::InvalidPeerBannerType);
     CHECK(third.state() == AdbHandshakeState::Failed);
+
+    TestIdentity recoveryIdentity;
+    AdbHandshake recovery(recoveryIdentity);
+    CHECK(recovery.start(&outbound) == AdbHandshakeError::None);
+    auto recoveryBanner = peerConnect();
+    recoveryBanner.payload = {'r', 'e', 'c', 'o', 'v', 'e', 'r', 'y', ':', ':', 't', 'e', 's', 't', 0};
+    recoveryBanner.header.dataLength = static_cast<std::uint32_t>(recoveryBanner.payload.size());
+    CHECK(recovery.receive(recoveryBanner, &outbound) == AdbHandshakeError::None);
+    CHECK(recovery.state() == AdbHandshakeState::Ready);
+
+    TestIdentity sideloadIdentity;
+    AdbHandshake sideload(sideloadIdentity);
+    CHECK(sideload.start(&outbound) == AdbHandshakeError::None);
+    auto sideloadBanner = peerConnect();
+    sideloadBanner.payload = {'s', 'i', 'd', 'e', 'l', 'o', 'a', 'd', ':', ':', 0};
+    sideloadBanner.header.dataLength = static_cast<std::uint32_t>(sideloadBanner.payload.size());
+    CHECK(sideload.receive(sideloadBanner, &outbound) == AdbHandshakeError::None);
+    CHECK(sideload.state() == AdbHandshakeState::Ready);
 
     TestIdentity zeroLimitIdentity;
     AdbHandshake zeroLimit(zeroLimitIdentity);

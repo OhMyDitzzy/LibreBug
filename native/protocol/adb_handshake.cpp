@@ -45,10 +45,18 @@ bool validCStringPayload(const std::vector<std::uint8_t>& payload) noexcept {
     return std::find(payload.begin(), payload.end() - 1, 0) == payload.end() - 1;
 }
 
-bool validDeviceBanner(const std::vector<std::uint8_t>& payload) noexcept {
-    constexpr std::array<std::uint8_t, 8> prefix{'d', 'e', 'v', 'i', 'c', 'e', ':', ':'};
-    return validCStringPayload(payload) && payload.size() > prefix.size() &&
-        std::equal(prefix.begin(), prefix.end(), payload.begin());
+bool validTransportBanner(const std::vector<std::uint8_t>& payload) noexcept {
+    if (!validCStringPayload(payload)) { return false; }
+    const auto end = payload.end() - 1;
+    const auto separator = std::find(payload.begin(), end, static_cast<std::uint8_t>(':'));
+    if (separator == payload.begin() || separator == end || separator + 1 == end ||
+        *(separator + 1) != ':') {
+        return false;
+    }
+    return std::all_of(payload.begin(), separator, [](std::uint8_t value) {
+        return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+            (value >= '0' && value <= '9') || value == '_' || value == '-';
+    });
 }
 
 }
@@ -103,8 +111,10 @@ AdbHandshakeError AdbHandshake::receive(const AdbPacket& packet,
             return fail(AdbHandshakeError::UnsupportedPeerVersion);
         if (packet.header.arg1 == 0)
             return fail(AdbHandshakeError::InvalidPeerPayloadLimit);
-        if (!validDeviceBanner(packet.payload))
-            return fail(AdbHandshakeError::InvalidPeerBanner);
+        if (!validCStringPayload(packet.payload))
+            return fail(AdbHandshakeError::InvalidPeerBannerEncoding);
+        if (!validTransportBanner(packet.payload))
+            return fail(AdbHandshakeError::InvalidPeerBannerType);
         negotiatedVersion_ = std::min(packet.header.arg0, kAdbProtocolVersion);
         negotiatedPayloadLimit_ = std::min(packet.header.arg1, kAdbMaxPayload);
         state_ = AdbHandshakeState::Ready;

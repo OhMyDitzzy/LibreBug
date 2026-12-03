@@ -125,7 +125,8 @@ const char* handshakeErrorName(librebug::AdbHandshakeError error) noexcept {
         case librebug::AdbHandshakeError::InvalidMessage: return "invalid_message";
         case librebug::AdbHandshakeError::UnsupportedPeerVersion: return "unsupported_peer_version";
         case librebug::AdbHandshakeError::InvalidPeerPayloadLimit: return "invalid_peer_payload_limit";
-        case librebug::AdbHandshakeError::InvalidPeerBanner: return "invalid_peer_banner";
+        case librebug::AdbHandshakeError::InvalidPeerBannerEncoding: return "invalid_peer_banner_encoding";
+        case librebug::AdbHandshakeError::InvalidPeerBannerType: return "invalid_peer_banner_type";
         case librebug::AdbHandshakeError::IdentityFailure: return "identity_failure";
     }
     return "unknown";
