@@ -314,4 +314,57 @@ class UsbSessionLifecycleTest {
         assertEquals(AdbOperationPhase.CANCELLED, lifecycle.state.value.adbOperation!!.phase)
     }
 
+    @Test fun consoleHistoryReplacesProgressInPlaceAndKeepsTerminalEvidence() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val id = lifecycle.beginAdbOperation(request.generation, "adb push @file /x", AdbOperationKind.SYNC_PUSH,
+            "test.zip", "/x")!!
+        for (bytes in listOf(0L, 30L, 100L)) lifecycle.updateAdbOperation(request.generation, id, "", "", false, false, 0,
+            false, AdbOperationPhase.RUNNING, transferBytes = bytes, transferLength = 100, transferLengthKnown = true)
+        assertEquals(1, lifecycle.state.value.adbHistory.size)
+        assertEquals(AdbOperationPhase.RUNNING, lifecycle.state.value.adbHistory.single().phase)
+        assertEquals("test.zip", lifecycle.state.value.adbHistory.single().transferName)
+        lifecycle.clearAdbHistory()
+        assertEquals(id, lifecycle.state.value.adbHistory.single().operationId)
+        lifecycle.updateAdbOperation(request.generation, id, "", "provider failed", false, false, 0,
+            false, AdbOperationPhase.FAILED, transferBytes = 100)
+        lifecycle.updateAdbOperation(request.generation, id, "", "", false, false, 0, false, AdbOperationPhase.COMPLETE)
+        assertEquals(AdbOperationPhase.FAILED, lifecycle.state.value.adbHistory.single().phase)
+        val second = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+        assertEquals(listOf(id, second), lifecycle.state.value.adbHistory.map { it.operationId })
+        lifecycle.disconnect("detached", detached = true)
+        assertEquals(AdbOperationPhase.CANCELLED, lifecycle.state.value.adbHistory.last().phase)
+        lifecycle.serviceDestroyed(request.generation, "stopped")
+        val reconnect = lifecycle.begin(candidate)!!
+        assertEquals(2, lifecycle.state.value.adbHistory.size)
+        assertTrue(reconnect.generation > request.generation)
+        lifecycle.clearAdbHistory()
+        assertTrue(lifecycle.state.value.adbHistory.isEmpty())
+    }
+
+    @Test fun consoleHistoryEvictsOldOutputWithinBothBudgets() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        repeat(20) {
+            val id = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+            lifecycle.updateAdbOperation(request.generation, id, "ok", "", false, false, 0, false, AdbOperationPhase.COMPLETE)
+        }
+        assertEquals(16, lifecycle.state.value.adbHistory.size)
+        repeat(4) {
+            val id = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+            lifecycle.updateAdbOperation(request.generation, id, "x".repeat(65536), "y".repeat(65536),
+                false, false, 0, false, AdbOperationPhase.COMPLETE)
+        }
+        val history = lifecycle.state.value.adbHistory
+        assertEquals(2, history.size)
+        assertEquals(262144, history.sumOf { it.stdout.length + it.stderr.length })
+        assertEquals(lifecycle.state.value.adbOperation!!.operationId, history.last().operationId)
+    }
+
 }

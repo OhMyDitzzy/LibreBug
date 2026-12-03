@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LibreBug" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#071B28</item>
+        <item name="android:colorAccent">#83CFFF</item>
+    </style>
+</resources>

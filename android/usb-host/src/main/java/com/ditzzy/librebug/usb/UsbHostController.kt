@@ -22,6 +22,7 @@ package com.ditzzy.librebug.usb
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -45,6 +46,8 @@ class UsbHostController private constructor(private val context: Context) {
     private val lifecycle = UsbSessionLifecycle(
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST))
     val state = lifecycle.state
+    val runtimeId: String = java.util.UUID.randomUUID().toString()
+    fun clearAdbHistory() = lifecycle.clearAdbHistory()
     private val attachments = UsbAttachmentRegistry()
     private var permissionIntent: PendingIntent? = null
     private var closeSession: (() -> Unit)? = null
@@ -210,22 +213,27 @@ class UsbHostController private constructor(private val context: Context) {
 
     fun isValidTransferPath(path: String): Boolean = validAdbTransferPath(path)
 
-    fun runAdbTransfer(kind: AdbOperationKind, uri: Uri, remotePath: String, generation: Long): Boolean {
+    fun runAdbTransfer(kind: AdbOperationKind, uri: Uri, remotePath: String, generation: Long, displayName: String = "file"): Boolean {
         if (!lifecycle.isCurrent(generation) || !validAdbTransferPath(remotePath) || uri.scheme != "content") return false
         if (kind != AdbOperationKind.SYNC_PUSH && kind != AdbOperationKind.SYNC_PULL) return false
-        return startAdbRequest(AdbConsoleCommand.Transfer(kind, uri, remotePath),
-            "${if (kind == AdbOperationKind.SYNC_PUSH) "adb push" else "adb pull"} $remotePath")
+        return startAdbRequest(AdbConsoleCommand.Transfer(kind, uri, remotePath, consoleDisplayName(displayName)),
+            "${if (kind == AdbOperationKind.SYNC_PUSH) "adb push @file" else "adb pull"} ${quoteConsoleArgument(remotePath)}")
     }
 
     private fun startAdbRequest(command: AdbConsoleCommand, input: String): Boolean {
         val token = lifecycle.currentGeneration()
-        val operationId = lifecycle.beginAdbOperation(token, input, command.kind) ?: return false
+        val operationId = lifecycle.beginAdbOperation(token, input, command.kind,
+            (command as? AdbConsoleCommand.Transfer)?.displayName,
+            (command as? AdbConsoleCommand.Transfer)?.remotePath) ?: return false
         val intent = Intent(context, UsbSessionService::class.java)
             .setAction(UsbSessionService.ACTION_RUN_ADB_OPERATION)
             .putExtra(UsbSessionService.EXTRA_GENERATION, token)
             .putExtra(UsbSessionService.EXTRA_OPERATION_ID, operationId)
             .putExtra(UsbSessionService.EXTRA_COMMAND_INPUT, input)
         if (command is AdbConsoleCommand.Transfer) {
+            intent.clipData = ClipData.newRawUri("transfer", command.uri)
+            intent.addFlags(if (command.transferKind == AdbOperationKind.SYNC_PUSH)
+                Intent.FLAG_GRANT_READ_URI_PERMISSION else Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             intent.putExtra(UsbSessionService.EXTRA_TRANSFER_URI, command.uri.toString())
                 .putExtra(UsbSessionService.EXTRA_REMOTE_PATH, command.remotePath)
                 .putExtra(UsbSessionService.EXTRA_TRANSFER_KIND, command.transferKind.ordinal)
@@ -388,7 +396,8 @@ internal fun validAdbTransferPath(path: String): Boolean =
 internal sealed class AdbConsoleCommand(val kind: AdbOperationKind) {
     class Shell(val command: String) : AdbConsoleCommand(AdbOperationKind.SHELL)
     class Reboot(val target: AdbRebootTarget) : AdbConsoleCommand(AdbOperationKind.REBOOT)
-    class Transfer(val transferKind: AdbOperationKind, val uri: Uri, val remotePath: String) :
+    class Transfer(val transferKind: AdbOperationKind, val uri: Uri, val remotePath: String,
+                   val displayName: String = "file") :
         AdbConsoleCommand(transferKind)
 }
 

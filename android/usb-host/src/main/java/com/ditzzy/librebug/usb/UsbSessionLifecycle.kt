@@ -36,15 +36,36 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     private var pending: UsbOpenRequest? = null
     private var nextOperationId = 1L
 
+    private var uiState: UsbUiState
+        get() = state.value
+        set(next) {
+            val operation = next.adbOperation
+            var history = next.adbHistory
+            if (operation != null) history = history.filterNot { it.operationId == operation.operationId } + operation
+            history = history.takeLast(16)
+            var textBudget = history.sumOf { it.stdout.length + it.stderr.length }
+            while (history.size > 1 && textBudget > 262144) {
+                textBudget -= history.first().stdout.length + history.first().stderr.length
+                history = history.drop(1)
+            }
+            mutableState.value = next.copy(adbHistory = history)
+        }
+
+    fun clearAdbHistory() {
+        val current = state.value.adbOperation
+        val active = current?.takeIf { it.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING) }
+        uiState = state.value.copy(adbHistory = emptyList(), adbOperation = active)
+    }
+
     fun devices(candidates: List<UsbCandidate>) {
-        mutableState.value = state.value.copy(devices = candidates)
+        uiState = state.value.copy(devices = candidates)
     }
 
     fun begin(candidate: UsbCandidate): UsbOpenRequest? {
         if (!state.value.canConnect || candidate !in state.value.devices) return null
         val request = UsbOpenRequest(++generation, candidate)
         pending = request
-        mutableState.value = state.value.copy(selected = candidate, phase = UsbPhase.PERMISSION,
+        uiState = state.value.copy(selected = candidate, phase = UsbPhase.PERMISSION,
             message = null, adbHandshakePhase = AdbHandshakePhase.NOT_STARTED, adbOperation = null)
         return request
     }
@@ -57,13 +78,13 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     fun launch(token: Long): Boolean {
         if (!isCurrent(token) || state.value.phase != UsbPhase.PERMISSION) return false
         // Reserve ownership before Android creates the service, including a cancelled start.
-        mutableState.value = state.value.copy(phase = UsbPhase.OPENING, serviceActive = true)
+        uiState = state.value.copy(phase = UsbPhase.OPENING, serviceActive = true)
         return true
     }
 
     fun startFailed(token: Long, message: String) {
         if (!isCurrent(token)) return
-        mutableState.value = state.value.copy(serviceActive = false)
+        uiState = state.value.copy(serviceActive = false)
         fail(token, message)
     }
 
@@ -76,18 +97,19 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
 
     fun opened(token: Long) {
         if (isCurrent(token) && state.value.phase == UsbPhase.OPENING) {
-            mutableState.value = state.value.copy(phase = UsbPhase.CONNECTED)
+            uiState = state.value.copy(phase = UsbPhase.CONNECTED)
         }
     }
 
     fun adbHandshake(token: Long, phase: AdbHandshakePhase) {
         if (isCurrent(token) && state.value.phase == UsbPhase.CONNECTED &&
             state.value.selected?.spec?.protocol == UsbProtocol.ADB) {
-            mutableState.value = state.value.copy(adbHandshakePhase = phase)
+            uiState = state.value.copy(adbHandshakePhase = phase)
         }
     }
 
-    fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL): Long? {
+    fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL,
+                          transferName: String? = null, remotePath: String? = null): Long? {
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
             state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
@@ -95,8 +117,9 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
             activeOperation == AdbOperationPhase.RUNNING || activeOperation == AdbOperationPhase.CANCELLING ||
             nextOperationId == Long.MAX_VALUE) { return null }
         val operationId = nextOperationId++
-        mutableState.value = state.value.copy(adbOperation = AdbConsoleOperation(
-            operationId = operationId, input = input, phase = AdbOperationPhase.RUNNING, kind = kind))
+        uiState = state.value.copy(adbOperation = AdbConsoleOperation(
+            operationId = operationId, input = input, phase = AdbOperationPhase.RUNNING, kind = kind,
+            transferName = transferName, remotePath = remotePath))
         return operationId
     }
 
@@ -104,7 +127,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         val operation = state.value.adbOperation ?: return
         if (isCurrent(token) && operation.operationId == operationId &&
             operation.phase == AdbOperationPhase.RUNNING) {
-            mutableState.value = state.value.copy(adbOperation = operation.copy(phase = AdbOperationPhase.CANCELLING))
+            uiState = state.value.copy(adbOperation = operation.copy(phase = AdbOperationPhase.CANCELLING))
         }
     }
 
@@ -112,7 +135,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         val operation = state.value.adbOperation ?: return
         if (isCurrent(token) && operation.operationId == operationId &&
             operation.phase == AdbOperationPhase.CANCELLING) {
-            mutableState.value = state.value.copy(adbOperation = operation.copy(
+            uiState = state.value.copy(adbOperation = operation.copy(
                 phase = AdbOperationPhase.RUNNING, message = message))
         }
     }
@@ -132,7 +155,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         if (operation.phase !in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return
         val nextPhase = if (phase == AdbOperationPhase.RUNNING &&
             operation.phase == AdbOperationPhase.CANCELLING) AdbOperationPhase.CANCELLING else phase
-        mutableState.value = state.value.copy(adbOperation = operation.copy(
+        uiState = state.value.copy(adbOperation = operation.copy(
             phase = nextPhase, stdout = stdout, stderr = stderr, shellV2 = shellV2,
             exitCodeKnown = exitCodeKnown, exitCode = exitCode,
             outputTruncated = outputTruncated, message = message,
@@ -157,7 +180,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
             if (it.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING))
                 it.copy(phase = AdbOperationPhase.FAILED, message = message) else it
         }
-        mutableState.value = state.value.copy(phase = UsbPhase.ERROR, message = message, adbOperation = operation)
+        uiState = state.value.copy(phase = UsbPhase.ERROR, message = message, adbOperation = operation)
     }
 
     fun disconnect(message: String?, detached: Boolean = false) {
@@ -173,7 +196,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                     AdbRebootObservation.EXPECTED_DISCONNECT else it.rebootObservation,
                     message = message) else it
         }
-        mutableState.value = state.value.copy(phase = UsbPhase.CLOSING, message = message, adbOperation = operation)
+        uiState = state.value.copy(phase = UsbPhase.CLOSING, message = message, adbOperation = operation)
         closed()
     }
 
@@ -184,7 +207,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                     it.copy(phase = if (it.rebootObservation == AdbRebootObservation.EXPECTED_DISCONNECT)
                         AdbOperationPhase.COMPLETE else AdbOperationPhase.FAILED) else it
             }
-            mutableState.value = state.value.copy(phase = UsbPhase.IDLE, selected = null, adbOperation = operation)
+            uiState = state.value.copy(phase = UsbPhase.IDLE, selected = null, adbOperation = operation)
         }
     }
 
@@ -192,7 +215,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         if (isCurrent(token) && state.value.phase in listOf(UsbPhase.CONNECTED, UsbPhase.OPENING)) {
             fail(token, message)
         }
-        mutableState.value = state.value.copy(serviceActive = false)
+        uiState = state.value.copy(serviceActive = false)
         closed()
     }
 }

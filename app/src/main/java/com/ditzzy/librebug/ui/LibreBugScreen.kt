@@ -1,0 +1,344 @@
+/*
+ * Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of LibreBug.
+ *
+ * LibreBug is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LibreBug is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.ditzzy.librebug.ui
+
+import android.view.DragEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.ditzzy.librebug.R
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import com.ditzzy.librebug.usb.*
+import java.util.Locale
+import com.ditzzy.librebug.usbhost.R as UsbR
+
+data class ConsoleAttachment(val uri: String, val name: String, val generation: Long, val fromDrop: Boolean = false)
+
+@Composable
+fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (String) -> Unit,
+                   attachment: ConsoleAttachment?, preparing: Boolean, message: String?,
+                   onAttach: () -> Unit, onRemoveAttachment: () -> Unit, onRun: () -> Unit,
+                   onDrop: (DragEvent) -> Boolean, onConnect: (UsbCandidate) -> Unit) {
+    val state by controller.state.collectAsState()
+    var devicesOpen by rememberSaveable { mutableStateOf(false) }
+    val active = state.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)
+    val ready = state.phase == UsbPhase.CONNECTED && state.selected?.spec?.protocol == UsbProtocol.ADB &&
+        state.adbHandshakePhase == AdbHandshakePhase.READY
+    Surface(color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+            val compact = maxHeight < 520.dp
+            Column(Modifier.widthIn(max = 880.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = if (compact) 8.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary) {
+                        Icon(painterResource(R.drawable.ic_terminal), null, Modifier.padding(10.dp).size(24.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(if (compact && ready) R.string.console_ready else R.string.console_workspace),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedButton(onClick = { controller.refresh(); devicesOpen = true }) {
+                        Icon(painterResource(R.drawable.ic_usb), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.console_devices))
+                    }
+                }
+                if (!compact) {
+                    SessionStrip(state, onDisconnect = { controller.disconnect() })
+                    Spacer(Modifier.height(16.dp))
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.console_title), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.weight(1f))
+                    if (state.adbHistory.isNotEmpty()) TextButton(onClick = controller::clearAdbHistory) {
+                        Text(stringResource(R.string.console_clear))
+                    }
+                }
+                ConsoleHistory(state.adbHistory, Modifier.weight(1f).fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                CommandComposer(input, onInput, attachment, preparing, message, ready && !active,
+                    onAttach, onRemoveAttachment, onRun, onDrop,
+                    active, state.adbOperation?.phase == AdbOperationPhase.CANCELLING, compact,
+                    onCancel = { controller.cancelAdbOperation() })
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+    if (devicesOpen) DeviceDialog(state, { devicesOpen = false }, controller::refresh,
+        onDisconnect = { controller.disconnect(); devicesOpen = false }) { candidate ->
+        onConnect(candidate); devicesOpen = false
+    }
+}
+
+@Composable
+private fun SessionStrip(state: UsbUiState, onDisconnect: () -> Unit) {
+    val ready = state.phase == UsbPhase.CONNECTED && state.selected?.spec?.protocol == UsbProtocol.ADB &&
+        state.adbHandshakePhase == AdbHandshakePhase.READY
+    val status = when (state.phase) {
+        UsbPhase.IDLE -> R.string.console_disconnected
+        UsbPhase.ERROR -> UsbR.string.usb_connection_failed
+        UsbPhase.PERMISSION -> UsbR.string.usb_waiting_permission
+        UsbPhase.OPENING -> UsbR.string.usb_opening
+        UsbPhase.CLOSING -> UsbR.string.usb_closing
+        UsbPhase.CONNECTED -> when (state.selected?.spec?.protocol) {
+            UsbProtocol.FASTBOOT -> UsbR.string.usb_fastboot_transport_only
+            else -> when (state.adbHandshakePhase) {
+                AdbHandshakePhase.READY -> R.string.console_ready
+                AdbHandshakePhase.AWAITING_AUTHORIZATION -> UsbR.string.usb_adb_waiting_authorization
+                AdbHandshakePhase.FAILED -> UsbR.string.usb_adb_handshake_failed
+                AdbHandshakePhase.CANCELLED -> UsbR.string.usb_adb_handshake_cancelled
+                else -> UsbR.string.usb_adb_handshaking
+            }
+        }
+    }
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(if (ready) MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.outline))
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text(state.selected?.label ?: stringResource(R.string.console_connect_device),
+                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(status), style = MaterialTheme.typography.labelSmall,
+                    color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (state.busy && state.phase != UsbPhase.CLOSING) TextButton(onClick = onDisconnect) {
+                Text(stringResource(if (state.phase == UsbPhase.CONNECTED) UsbR.string.usb_disconnect else UsbR.string.usb_cancel))
+            }
+        }
+    }
+    state.message?.let {
+        Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun ConsoleHistory(history: List<AdbConsoleOperation>, modifier: Modifier) {
+    val scroll = rememberLazyListState()
+    var follow by remember { mutableStateOf(true) }
+    var scrollingToOutput by remember { mutableStateOf(false) }
+    LaunchedEffect(scroll.isScrollInProgress, scroll.canScrollForward) {
+        if (!scrollingToOutput && scroll.isScrollInProgress) follow = !scroll.canScrollForward
+    }
+    val last = history.lastOrNull()
+    LaunchedEffect(last) {
+        if (follow && history.isNotEmpty()) {
+            scrollingToOutput = true
+            try { scroll.scrollToItem(history.size) } finally { scrollingToOutput = false }
+        }
+    }
+    Surface(modifier, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        if (history.isEmpty()) Column(Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(painterResource(R.drawable.ic_terminal), null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+            Text(stringResource(R.string.console_empty_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.console_empty_body), Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else LazyColumn(state = scroll, contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            items(history, key = { it.operationId }) { operation -> OperationOutput(operation) }
+            item(key = "output-end") { Spacer(Modifier.height(1.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun OperationOutput(operation: AdbConsoleOperation) {
+    val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL
+    val push = operation.kind == AdbOperationKind.SYNC_PUSH
+    val name = operation.transferName ?: "file"
+    val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED)
+    val terminal = operation.phase == AdbOperationPhase.COMPLETE
+    val status = when (operation.phase) {
+        AdbOperationPhase.FAILED -> "FAILED"
+        AdbOperationPhase.CANCELLED -> "CANCELLED"
+        AdbOperationPhase.CANCELLING -> stringResource(R.string.console_cancelling)
+        AdbOperationPhase.COMPLETE -> if (transfer || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
+            "OKAY" else operation.message.orEmpty()
+        AdbOperationPhase.RUNNING -> if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
+            stringResource(R.string.console_finalizing)
+        else if (transfer) stringResource(R.string.console_bytes_progress, operation.transferBytes,
+            if (operation.transferLengthKnown) operation.transferLength.toString() else "?")
+        else stringResource(R.string.console_running)
+    }
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ConsoleText("› ${operation.input}", MaterialTheme.colorScheme.primary, FontWeight.Medium)
+            if (transfer) {
+                ConsoleText(stringResource(if (push) R.string.console_start_push else R.string.console_start_pull, name),
+                    MaterialTheme.colorScheme.onSurfaceVariant)
+                ConsoleText(stringResource(if (push) R.string.console_sending else R.string.console_receiving,
+                    name, operation.remotePath.orEmpty(), status),
+                    when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.onSurface })
+            }
+            if (operation.stdout.isNotEmpty()) ConsoleText(operation.stdout, MaterialTheme.colorScheme.onSurface)
+            if (operation.stderr.isNotEmpty()) ConsoleText("[stderr] ${operation.stderr}", MaterialTheme.colorScheme.error)
+            if (!transfer) ConsoleText("${if (failed) "[!]" else "[i]"} $status",
+                when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant })
+            operation.message?.takeIf { failed }?.let { ConsoleText(it, MaterialTheme.colorScheme.error) }
+            if (operation.outputTruncated) ConsoleText(stringResource(UsbR.string.usb_adb_shell_output_truncated),
+                MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ConsoleText(text: String, color: Color, weight: FontWeight = FontWeight.Normal) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = color, fontWeight = weight)
+}
+
+@Composable
+private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment: ConsoleAttachment?,
+                            preparing: Boolean, message: String?, enabled: Boolean,
+                            onAttach: () -> Unit, onRemove: () -> Unit, onRun: () -> Unit,
+                            onDrop: (DragEvent) -> Boolean, active: Boolean, cancelling: Boolean,
+                            compact: Boolean, onCancel: () -> Unit) {
+    var dragOver by remember { mutableStateOf(false) }
+    val allowDrop by rememberUpdatedState(enabled && !preparing)
+    val receive by rememberUpdatedState(onDrop)
+    val target = remember {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) { dragOver = true }
+            override fun onExited(event: DragAndDropEvent) { dragOver = false }
+            override fun onEnded(event: DragAndDropEvent) { dragOver = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                dragOver = false
+                return allowDrop && receive(event.toAndroidDragEvent())
+            }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Shell" to "adb shell id", "Push" to "adb push @file /sdcard/Download/file.bin",
+                "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot").forEach { (label, command) ->
+                SuggestionChip(onClick = { onInput(command) }, label = { Text(label) }, enabled = !active && !preparing)
+            }
+        }
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = androidx.compose.foundation.BorderStroke(if (dragOver) 2.dp else 1.dp,
+                if (dragOver) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = input, onValueChange = { if (it.length <= 8192) onInput(it) },
+                    modifier = Modifier.fillMaxWidth(), enabled = !active && !preparing,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace), maxLines = if (compact) 1 else 3, singleLine = compact,
+                    label = { Text(stringResource(R.string.console_command)) },
+                    placeholder = { Text("adb shell id") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false, imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (enabled && !preparing) onRun() }),
+                    shape = RoundedCornerShape(10.dp))
+                if (attachment != null) InputChip(selected = true, onClick = onRemove,
+                    shape = RoundedCornerShape(8.dp), enabled = !active && !preparing,
+                    label = { Text("@file · ${attachment.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = { Icon(painterResource(R.drawable.ic_close),
+                        stringResource(R.string.console_remove_file), Modifier.size(16.dp)) })
+                Row(Modifier.fillMaxWidth().dragAndDropTarget(
+                    shouldStartDragAndDrop = { allowDrop }, target = target),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onAttach, enabled = enabled && !preparing) {
+                        Icon(painterResource(R.drawable.ic_attach), stringResource(R.string.console_attach_file))
+                    }
+                    Text(stringResource(if (preparing) R.string.console_preparing else if (dragOver) R.string.console_drop_here
+                        else R.string.console_attach_hint), modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (active) OutlinedButton(onClick = onCancel, enabled = !cancelling) {
+                        Text(stringResource(UsbR.string.usb_cancel))
+                    } else Button(onClick = onRun, enabled = enabled && !preparing && input.isNotBlank()) {
+                        Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.console_run))
+                    }
+                }
+                message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceDialog(state: UsbUiState, dismiss: () -> Unit, refresh: () -> Unit,
+                         onDisconnect: () -> Unit, connect: (UsbCandidate) -> Unit) {
+    AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.console_devices)) },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (state.busy || state.message != null) {
+                    SessionStrip(state, onDisconnect)
+                }
+                if (!state.hostSupported) Text(stringResource(UsbR.string.usb_host_unavailable))
+                else if (state.devices.isEmpty()) Text(stringResource(UsbR.string.usb_no_devices))
+                state.devices.forEach { candidate ->
+                    OutlinedCard {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(candidate.label, style = MaterialTheme.typography.titleSmall)
+                            Text(String.format(Locale.ROOT, "%s · %04X:%04X", candidate.spec.protocol.label,
+                                candidate.vendorId, candidate.productId), style = MaterialTheme.typography.labelSmall)
+                            Text(stringResource(R.string.console_interface, candidate.spec.number, candidate.spec.alternate),
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = { connect(candidate) }, enabled = state.canConnect) {
+                                Text(stringResource(UsbR.string.usb_connect))
+                            }
+                        }
+                    }
+                }
+            }
+        }, dismissButton = { TextButton(onClick = refresh) { Text(stringResource(UsbR.string.usb_refresh)) } },
+        confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.console_done)) } })
+}

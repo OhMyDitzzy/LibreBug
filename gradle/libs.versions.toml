@@ -6,7 +6,7 @@ lifecycle = "2.10.0"
 activityCompose = "1.13.0"
 # Compose 1.12.1 supports the installed compileSdk 37.0.
 composeBom = "2026.09.00"
-# Keep Expressive APIs; the BOM otherwise selects Material 3 1.4.0.
+# Pin the existing Material 3 library; the app uses standard Material 3 components.
 material3 = "1.5.0"
 
 [libraries]

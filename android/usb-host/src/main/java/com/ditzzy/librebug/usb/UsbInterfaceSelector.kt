@@ -79,6 +79,8 @@ data class AdbConsoleOperation(
     val transferLength: Long = 0,
     val transferLengthKnown: Boolean = false,
     val transferStage: String? = null,
+    val transferName: String? = null,
+    val remotePath: String? = null,
 )
 data class UsbUiState(
     val devices: List<UsbCandidate> = emptyList(),
@@ -89,6 +91,7 @@ data class UsbUiState(
     val serviceActive: Boolean = false,
     val adbHandshakePhase: AdbHandshakePhase = AdbHandshakePhase.NOT_STARTED,
     val adbOperation: AdbConsoleOperation? = null,
+    val adbHistory: List<AdbConsoleOperation> = emptyList(),
 ) {
     val busy: Boolean get() = phase !in listOf(UsbPhase.IDLE, UsbPhase.ERROR)
     val canConnect: Boolean get() = !busy && !serviceActive
