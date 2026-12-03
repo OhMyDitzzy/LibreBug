@@ -29,7 +29,7 @@
       "source_file": "shell_protocol.h",
       "source_sha256": "31152fc050e8eed83fe90b1ad99ec13bc36e2d5ae049a273fa8a860b30434943",
       "fixture": "adb_shell_known_answer.hpp",
-      "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
+      "generator": "Manually specified stdout/stderr/exit, close-stdin, PTY interrupt/EOF and window-size wire bytes; no upstream code copied."
     },
     {
       "name": "ADB shell wire reference",
@@ -38,7 +38,7 @@
       "source_file": "daemon/shell_service.cpp",
       "source_sha256": "129e051bac4a4448807965752470bb8a10a8228801067bd5e341d0951ef6a296",
       "fixture": "adb_shell_known_answer.hpp",
-      "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
+      "generator": "Manually specified stdout/stderr/exit, close-stdin, PTY interrupt/EOF and window-size wire bytes; no upstream code copied."
     },
     {
       "name": "ADB shell wire reference",
@@ -47,7 +47,7 @@
       "source_file": "client/commandline.cpp",
       "source_sha256": "39a1e79fe4706ae007d49922f23b4d745b3a23484d9196c5d3923ca9227b5093",
       "fixture": "adb_shell_known_answer.hpp",
-      "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
+      "generator": "Manually specified stdout/stderr/exit, close-stdin, PTY interrupt/EOF and window-size wire bytes; no upstream code copied."
     },
     {
       "name": "ADB daemon reboot service reference",
@@ -88,7 +88,7 @@
     "LICENSE-Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "adb_auth_known_answer.hpp": "d005d91533ff7ab549f15092a426b46c5fca1ca903dc595e4a36da28b7283b91",
     "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b",
-    "adb_shell_known_answer.hpp": "9aabb6329726adfd6dc8eccf68873040e58ed05040da77794f0e95842bd59c89",
+    "adb_shell_known_answer.hpp": "cdc4c2d7165cee75e219795c7422e406981af4e8d82b7734793bee332aa21512",
     "adb_reboot_known_answer.hpp": "faf2e19bdaa739b9998a81c815c64a6f5f2436abe205f988255189c5f5dcde3b"
   }
 }
