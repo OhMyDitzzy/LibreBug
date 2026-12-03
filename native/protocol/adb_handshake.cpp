@@ -20,6 +20,8 @@
 
 #include "protocol/adb_handshake.hpp"
 
+#include "protocol/adb_shell.hpp"
+
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -124,6 +126,8 @@ AdbHandshakeError AdbHandshake::receive(const AdbPacket& packet,
             return fail(AdbHandshakeError::InvalidPeerBannerEncoding);
         if (!validTransportBanner(packet.payload))
             return fail(AdbHandshakeError::InvalidPeerBannerType);
+        peerSupportsShellV2_ = adbBannerAdvertisesFeature(
+            packet.payload.data(), packet.payload.size(), "shell_v2");
         negotiatedVersion_ = std::min(packet.header.arg0, kAdbProtocolVersion);
         negotiatedPayloadLimit_ = std::min(packet.header.arg1, kAdbMaxPayload);
         state_ = AdbHandshakeState::Ready;

@@ -32,6 +32,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.service.UsbSessionService
+import com.ditzzy.librebug.nativebridge.NativeAdbShellSnapshot
+import com.ditzzy.librebug.nativebridge.NativeUsbSession
 import com.ditzzy.librebug.usbhost.R
 
 class UsbHostController private constructor(private val context: Context) {
@@ -173,6 +175,89 @@ class UsbHostController private constructor(private val context: Context) {
         lifecycle.disconnect(message)
         closeSession?.invoke()
     }
+
+    fun runAdbShell(input: String): Boolean {
+        val command = parseAdbShellInput(input) ?: return false
+        val token = lifecycle.currentGeneration()
+        val operationId = lifecycle.beginAdbShell(token, input) ?: return false
+        val intent = Intent(context, UsbSessionService::class.java)
+            .setAction(UsbSessionService.ACTION_RUN_ADB_SHELL)
+            .putExtra(UsbSessionService.EXTRA_GENERATION, token)
+            .putExtra(UsbSessionService.EXTRA_SHELL_OPERATION_ID, operationId)
+            .putExtra(UsbSessionService.EXTRA_SHELL_COMMAND, command)
+        return try {
+            checkNotNull(context.startService(intent))
+            true
+        } catch (_: RuntimeException) {
+            val operation = state.value.adbShell
+            if (operation?.operationId == operationId) {
+                lifecycle.updateAdbShell(token, operationId, operation.stdout, operation.stderr,
+                    operation.shellV2, operation.exitCodeKnown, operation.exitCode,
+                    operation.outputTruncated, AdbShellPhase.FAILED,
+                    context.getString(R.string.usb_adb_shell_service_failed))
+            }
+            false
+        }
+    }
+
+    fun cancelAdbShell(): Boolean {
+        val operation = state.value.adbShell ?: return false
+        if (operation.phase != AdbShellPhase.RUNNING) return false
+        val token = lifecycle.currentGeneration()
+        lifecycle.cancelAdbShell(token, operation.operationId)
+        return try {
+            checkNotNull(context.startService(Intent(context, UsbSessionService::class.java)
+                .setAction(UsbSessionService.ACTION_CANCEL_ADB_SHELL)
+                .putExtra(UsbSessionService.EXTRA_GENERATION, token)
+                .putExtra(UsbSessionService.EXTRA_SHELL_OPERATION_ID, operation.operationId)))
+            true
+        } catch (_: RuntimeException) {
+            lifecycle.adbShellCancelFailed(token, operation.operationId,
+                context.getString(R.string.usb_adb_shell_cancel_failed))
+            false
+        }
+    }
+
+    internal fun adbShellSnapshot(token: Long, operationId: Long, snapshot: NativeAdbShellSnapshot) {
+        val current = state.value.adbShell ?: return
+        if (current.operationId != operationId || !isCurrent(token)) return
+        val phase: AdbShellPhase
+        val message: String?
+        when (snapshot.status) {
+            NativeUsbSession.SHELL_RUNNING, NativeUsbSession.SHELL_IDLE -> {
+                phase = if (current.phase == AdbShellPhase.CANCELLING) AdbShellPhase.CANCELLING
+                    else AdbShellPhase.RUNNING
+                message = null
+            }
+            NativeUsbSession.SHELL_COMPLETE -> {
+                phase = if (snapshot.exitCodeKnown && snapshot.exitCode != 0)
+                    AdbShellPhase.FAILED else AdbShellPhase.COMPLETE
+                message = if (!snapshot.shellV2) context.getString(R.string.usb_adb_shell_legacy_exit_unknown)
+                    else context.getString(R.string.usb_adb_shell_exit_code, snapshot.exitCode)
+            }
+            NativeUsbSession.SHELL_CANCELLED -> {
+                phase = AdbShellPhase.CANCELLED
+                message = context.getString(R.string.usb_adb_shell_cancelled)
+            }
+            else -> {
+                phase = AdbShellPhase.FAILED
+                message = context.getString(R.string.usb_adb_shell_failed,
+                    snapshot.error, snapshot.channelError, snapshot.streamError, snapshot.decoderError)
+            }
+        }
+        lifecycle.updateAdbShell(token, operationId,
+            String(snapshot.stdout, Charsets.UTF_8), String(snapshot.stderr, Charsets.UTF_8),
+            snapshot.shellV2, snapshot.exitCodeKnown, snapshot.exitCode,
+            snapshot.outputTruncated, phase, message)
+    }
+
+    internal fun adbShellFailed(token: Long, operationId: Long, message: String) {
+        val current = state.value.adbShell ?: return
+        if (current.operationId != operationId || !isCurrent(token)) return
+        lifecycle.updateAdbShell(token, operationId, current.stdout, current.stderr,
+            current.shellV2, current.exitCodeKnown, current.exitCode,
+            current.outputTruncated, AdbShellPhase.FAILED, message)
+    }
     private fun cancelPermission() {
         permissionIntent?.cancel()
         permissionIntent = null
@@ -195,4 +280,13 @@ class UsbHostController private constructor(private val context: Context) {
         @Suppress("DEPRECATION")
         internal fun deviceExtra(intent: Intent): UsbDevice? = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
     }
+}
+
+// Reserve space for the longest service prefix, shell,v2,raw:, within the native service limit.
+private const val MAX_ADB_SHELL_COMMAND_BYTES = 4095 - 13
+
+internal fun parseAdbShellInput(input: String): String? {
+    if (input.length > 8192 || input.any { it == '\u0000' || it == '\n' || it == '\r' }) return null
+    val command = input.removePrefix("adb shell ").takeIf { input.startsWith("adb shell ") }?.trim()
+    return command?.takeIf { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= MAX_ADB_SHELL_COMMAND_BYTES }
 }

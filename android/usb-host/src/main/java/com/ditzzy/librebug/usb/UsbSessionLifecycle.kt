@@ -31,6 +31,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     val state = mutableState.asStateFlow()
     @Volatile private var generation = 0L
     private var pending: UsbOpenRequest? = null
+    private var nextShellOperationId = 1L
 
     fun devices(candidates: List<UsbCandidate>) {
         mutableState.value = state.value.copy(devices = candidates)
@@ -41,7 +42,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         val request = UsbOpenRequest(++generation, candidate)
         pending = request
         mutableState.value = state.value.copy(selected = candidate, phase = UsbPhase.PERMISSION,
-            message = null, adbHandshakePhase = AdbHandshakePhase.NOT_STARTED)
+            message = null, adbHandshakePhase = AdbHandshakePhase.NOT_STARTED, adbShell = null)
         return request
     }
 
@@ -68,6 +69,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     }
 
     fun isCurrent(token: Long): Boolean = generation == token
+    fun currentGeneration(): Long = generation
 
     fun opened(token: Long) {
         if (isCurrent(token) && state.value.phase == UsbPhase.OPENING) {
@@ -82,19 +84,71 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         }
     }
 
+    fun beginAdbShell(token: Long, input: String): Long? {
+        val activeShell = state.value.adbShell?.phase
+        if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
+            state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
+            state.value.adbHandshakePhase != AdbHandshakePhase.READY ||
+            activeShell == AdbShellPhase.RUNNING || activeShell == AdbShellPhase.CANCELLING ||
+            nextShellOperationId == Long.MAX_VALUE) { return null }
+        val operationId = nextShellOperationId++
+        mutableState.value = state.value.copy(adbShell = AdbShellConsoleState(
+            operationId = operationId, input = input, phase = AdbShellPhase.RUNNING))
+        return operationId
+    }
+
+    fun cancelAdbShell(token: Long, operationId: Long) {
+        val operation = state.value.adbShell ?: return
+        if (isCurrent(token) && operation.operationId == operationId &&
+            operation.phase == AdbShellPhase.RUNNING) {
+            mutableState.value = state.value.copy(adbShell = operation.copy(phase = AdbShellPhase.CANCELLING))
+        }
+    }
+
+    fun adbShellCancelFailed(token: Long, operationId: Long, message: String) {
+        val operation = state.value.adbShell ?: return
+        if (isCurrent(token) && operation.operationId == operationId &&
+            operation.phase == AdbShellPhase.CANCELLING) {
+            mutableState.value = state.value.copy(adbShell = operation.copy(
+                phase = AdbShellPhase.RUNNING, message = message))
+        }
+    }
+
+    fun updateAdbShell(token: Long, operationId: Long, stdout: String, stderr: String,
+                       shellV2: Boolean, exitCodeKnown: Boolean, exitCode: Int,
+                       outputTruncated: Boolean, phase: AdbShellPhase, message: String? = null) {
+        val operation = state.value.adbShell ?: return
+        if (!isCurrent(token) || operation.operationId != operationId) return
+        if (operation.phase !in listOf(AdbShellPhase.RUNNING, AdbShellPhase.CANCELLING)) return
+        val nextPhase = if (phase == AdbShellPhase.RUNNING &&
+            operation.phase == AdbShellPhase.CANCELLING) AdbShellPhase.CANCELLING else phase
+        mutableState.value = state.value.copy(adbShell = operation.copy(
+            phase = nextPhase, stdout = stdout, stderr = stderr, shellV2 = shellV2,
+            exitCodeKnown = exitCodeKnown, exitCode = exitCode,
+            outputTruncated = outputTruncated, message = message))
+    }
+
     fun failCurrent(message: String) = fail(generation, message)
 
     fun fail(token: Long, message: String) {
         if (!isCurrent(token)) return
         ++generation
         pending = null
-        mutableState.value = state.value.copy(phase = UsbPhase.ERROR, message = message)
+        val shell = state.value.adbShell?.let {
+            if (it.phase in listOf(AdbShellPhase.RUNNING, AdbShellPhase.CANCELLING))
+                it.copy(phase = AdbShellPhase.FAILED, message = message) else it
+        }
+        mutableState.value = state.value.copy(phase = UsbPhase.ERROR, message = message, adbShell = shell)
     }
 
     fun disconnect(message: String?) {
         ++generation
         pending = null
-        mutableState.value = state.value.copy(phase = UsbPhase.CLOSING, message = message)
+        val shell = state.value.adbShell?.let {
+            if (it.phase in listOf(AdbShellPhase.RUNNING, AdbShellPhase.CANCELLING))
+                it.copy(phase = AdbShellPhase.CANCELLED, message = message) else it
+        }
+        mutableState.value = state.value.copy(phase = UsbPhase.CLOSING, message = message, adbShell = shell)
         closed()
     }
 

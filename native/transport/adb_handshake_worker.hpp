@@ -47,6 +47,7 @@ struct AdbHandshakeWorkerSnapshot {
     AdbStreamError streamError = AdbStreamError::None;
     std::uint32_t negotiatedVersion = 0;
     std::uint32_t negotiatedPayloadLimit = 0;
+    bool peerSupportsShellV2 = false;
 };
 
 class AdbHandshakeWorker final {

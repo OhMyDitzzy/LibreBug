@@ -131,4 +131,62 @@ class UsbSessionLifecycleTest {
         assertTrue(lifecycle.state.value.canConnect)
         assertNull(lifecycle.request(request.generation))
     }
+    @Test fun shellRequiresAuthenticationAndRejectsConcurrentOrStaleOperations() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        assertNull(lifecycle.beginAdbShell(request.generation, "adb shell id"))
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val first = lifecycle.beginAdbShell(request.generation, "adb shell id")!!
+        assertNull(lifecycle.beginAdbShell(request.generation, "adb shell id"))
+        lifecycle.cancelAdbShell(request.generation, first)
+        lifecycle.updateAdbShell(request.generation, first, "out", "err", true, false, 0,
+            false, AdbShellPhase.RUNNING)
+        assertEquals(AdbShellPhase.CANCELLING, lifecycle.state.value.adbShell!!.phase)
+        lifecycle.updateAdbShell(request.generation, first, "out", "err", true, false, 0,
+            false, AdbShellPhase.CANCELLED)
+        lifecycle.updateAdbShell(request.generation, first, "stale", "", true, false, 0,
+            false, AdbShellPhase.RUNNING)
+        assertEquals(AdbShellPhase.CANCELLED, lifecycle.state.value.adbShell!!.phase)
+        val second = lifecycle.beginAdbShell(request.generation, "adb shell id")!!
+        assertTrue(second > first)
+        lifecycle.updateAdbShell(request.generation, first, "stale", "", true, true, 0,
+            false, AdbShellPhase.COMPLETE)
+        assertEquals(second, lifecycle.state.value.adbShell!!.operationId)
+        lifecycle.disconnect("Detached")
+        lifecycle.updateAdbShell(request.generation, second, "stale", "", true, true, 0,
+            false, AdbShellPhase.COMPLETE)
+        assertEquals(AdbShellPhase.CANCELLED, lifecycle.state.value.adbShell!!.phase)
+    }
+
+    @Test fun completedShellOutputSurvivesDisconnectAndObserverReplacement() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val operation = lifecycle.beginAdbShell(request.generation, "adb shell id")!!
+        lifecycle.updateAdbShell(request.generation, operation, "output", "", false, false, 0,
+            false, AdbShellPhase.COMPLETE, "Exit code unknown")
+        val replacementObserver = lifecycle.state
+        lifecycle.disconnect(null)
+        assertEquals("output", replacementObserver.value.adbShell!!.stdout)
+        assertEquals(AdbShellPhase.COMPLETE, replacementObserver.value.adbShell!!.phase)
+    }
+
+    @Test fun consoleParserOnlyAcceptsExplicitBoundedShellCommands() {
+        assertEquals("id", parseAdbShellInput("adb shell id"))
+        assertEquals("echo hi | cat", parseAdbShellInput("adb shell echo hi | cat"))
+        assertNull(parseAdbShellInput("adb push file"))
+        assertNull(parseAdbShellInput("fastboot flash boot image"))
+        assertNull(parseAdbShellInput("id"))
+        assertNull(parseAdbShellInput("adb shell "))
+        assertNull(parseAdbShellInput("adb shell id\nreboot"))
+        assertNull(parseAdbShellInput("adb shell id\u0000"))
+        assertNull(parseAdbShellInput("adb shell " + "é".repeat(2042)))
+        assertNull(parseAdbShellInput("adb shell " + "x".repeat(4083)))
+        assertEquals(4082, parseAdbShellInput("adb shell " + "x".repeat(4082))!!.length)
+    }
+
 }

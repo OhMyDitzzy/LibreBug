@@ -86,6 +86,7 @@ public:
     AdbHandshakeState state() const noexcept { return state_; }
     std::uint32_t negotiatedVersion() const noexcept { return negotiatedVersion_; }
     std::uint32_t negotiatedPayloadLimit() const noexcept { return negotiatedPayloadLimit_; }
+    bool peerSupportsShellV2() const noexcept { return peerSupportsShellV2_; }
     bool checksumEnabled() const noexcept;
     bool checksumMayBeOmitted() const noexcept { return negotiatedVersion_ == 0; }
 
@@ -97,6 +98,7 @@ private:
     AdbHandshakeState state_ = AdbHandshakeState::Idle;
     std::uint32_t negotiatedVersion_ = 0;
     std::uint32_t negotiatedPayloadLimit_ = 0;
+    bool peerSupportsShellV2_ = false;
 };
 
 }

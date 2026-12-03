@@ -21,11 +21,39 @@
       "source_sha256": "5b2f701667f1000b71b6d1d0c51b2a0cab8eda13ba079b566841d76cd17ff0d1",
       "fixture": "adb_auth_known_answer.hpp",
       "generator": "OpenSSL 3.6.5 RSA_generate_key_ex/RSA_sign(NID_sha1); generated data, no AOSP code copied."
+    },
+    {
+      "name": "ADB shell wire reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "shell_protocol.h",
+      "source_sha256": "31152fc050e8eed83fe90b1ad99ec13bc36e2d5ae049a273fa8a860b30434943",
+      "fixture": "adb_shell_known_answer.hpp",
+      "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
+    },
+    {
+      "name": "ADB shell wire reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "daemon/shell_service.cpp",
+      "source_sha256": "129e051bac4a4448807965752470bb8a10a8228801067bd5e341d0951ef6a296",
+      "fixture": "adb_shell_known_answer.hpp",
+      "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
+    },
+    {
+      "name": "ADB shell wire reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "client/commandline.cpp",
+      "source_sha256": "39a1e79fe4706ae007d49922f23b4d745b3a23484d9196c5d3923ca9227b5093",
+      "fixture": "adb_shell_known_answer.hpp",
+      "generator": "Manually specified stdout/stderr/exit and close-stdin wire bytes; no upstream code copied."
     }
   ],
   "files": {
     "LICENSE-Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "adb_auth_known_answer.hpp": "d005d91533ff7ab549f15092a426b46c5fca1ca903dc595e4a36da28b7283b91",
-    "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b"
+    "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b",
+    "adb_shell_known_answer.hpp": "9aabb6329726adfd6dc8eccf68873040e58ed05040da77794f0e95842bd59c89"
   }
 }

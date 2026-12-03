@@ -55,6 +55,19 @@ data class UsbCandidate(
 
 enum class UsbPhase { IDLE, PERMISSION, OPENING, CONNECTED, CLOSING, ERROR }
 enum class AdbHandshakePhase { NOT_STARTED, HANDSHAKING, AWAITING_AUTHORIZATION, READY, FAILED, CANCELLED }
+enum class AdbShellPhase { RUNNING, CANCELLING, COMPLETE, FAILED, CANCELLED }
+data class AdbShellConsoleState(
+    val operationId: Long,
+    val input: String,
+    val phase: AdbShellPhase,
+    val stdout: String = "",
+    val stderr: String = "",
+    val shellV2: Boolean = false,
+    val exitCodeKnown: Boolean = false,
+    val exitCode: Int = 0,
+    val outputTruncated: Boolean = false,
+    val message: String? = null,
+)
 data class UsbUiState(
     val devices: List<UsbCandidate> = emptyList(),
     val selected: UsbCandidate? = null,
@@ -63,6 +76,7 @@ data class UsbUiState(
     val hostSupported: Boolean = true,
     val serviceActive: Boolean = false,
     val adbHandshakePhase: AdbHandshakePhase = AdbHandshakePhase.NOT_STARTED,
+    val adbShell: AdbShellConsoleState? = null,
 ) {
     val busy: Boolean get() = phase !in listOf(UsbPhase.IDLE, UsbPhase.ERROR)
     val canConnect: Boolean get() = !busy && !serviceActive

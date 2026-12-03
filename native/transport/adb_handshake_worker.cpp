@@ -247,6 +247,7 @@ void AdbHandshakeWorker::run() noexcept {
         channels_ = std::move(channels);
         snapshot_.negotiatedVersion = handshake.negotiatedVersion();
         snapshot_.negotiatedPayloadLimit = handshake.negotiatedPayloadLimit();
+        snapshot_.peerSupportsShellV2 = handshake.peerSupportsShellV2();
         snapshot_.handshakeState = AdbHandshakeState::Ready;
         snapshot_.status = AdbHandshakeWorkerStatus::Ready;
     } catch (...) {

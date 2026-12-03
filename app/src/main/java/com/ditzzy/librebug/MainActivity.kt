@@ -41,12 +41,16 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -55,6 +59,8 @@ import com.ditzzy.librebug.ui.theme.LibreBugTheme
 import com.ditzzy.librebug.usbhost.R as UsbR
 import com.ditzzy.librebug.usb.UsbCandidate
 import com.ditzzy.librebug.usb.AdbHandshakePhase
+import com.ditzzy.librebug.usb.AdbShellConsoleState
+import com.ditzzy.librebug.usb.AdbShellPhase
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbPhase
 import com.ditzzy.librebug.usb.UsbProtocol
@@ -145,6 +151,14 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                     }
                 }
             }
+            val shellReady = state.phase == UsbPhase.CONNECTED &&
+                state.selected?.spec?.protocol == UsbProtocol.ADB &&
+                state.adbHandshakePhase == AdbHandshakePhase.READY
+            if (shellReady || state.adbShell != null) {
+                item {
+                    AdbShellConsoleCard(state.adbShell, controller, shellReady)
+                }
+            }
             if (!state.hostSupported) {
                 item { Text(stringResource(UsbR.string.usb_host_unavailable)) }
             } else if (state.devices.isEmpty()) {
@@ -164,6 +178,64 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                 }
             }
             item { OutlinedButton(onClick = controller::refresh) { Text(stringResource(UsbR.string.usb_refresh)) } }
+        }
+    }
+}
+
+@Composable
+private fun AdbShellConsoleCard(operation: AdbShellConsoleState?, controller: UsbHostController,
+                                canRun: Boolean) {
+    var input by remember { mutableStateOf("adb shell id") }
+    var invalidInput by remember { mutableStateOf(false) }
+    val active = operation?.phase == AdbShellPhase.RUNNING ||
+        operation?.phase == AdbShellPhase.CANCELLING
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(UsbR.string.usb_adb_shell_title), style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = input, onValueChange = { if (it.length <= 8192) input = it; invalidInput = false },
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text(stringResource(UsbR.string.usb_adb_shell_input_hint)) })
+            if (invalidInput) Text(stringResource(UsbR.string.usb_adb_shell_syntax),
+                color = MaterialTheme.colorScheme.error)
+            if (active) {
+                OutlinedButton(onClick = { controller.cancelAdbShell() },
+                    enabled = operation?.phase == AdbShellPhase.RUNNING) {
+                    Text(stringResource(UsbR.string.usb_adb_shell_cancel))
+                }
+            } else {
+                Button(onClick = { invalidInput = !controller.runAdbShell(input) }, enabled = canRun) {
+                    Text(stringResource(UsbR.string.usb_adb_shell_run))
+                }
+            }
+            operation?.let { current ->
+                val status = when (current.phase) {
+                    AdbShellPhase.RUNNING -> stringResource(UsbR.string.usb_adb_shell_running)
+                    AdbShellPhase.CANCELLING -> stringResource(UsbR.string.usb_adb_shell_cancelling)
+                    AdbShellPhase.COMPLETE -> if (current.exitCodeKnown && current.exitCode == 0)
+                        stringResource(UsbR.string.usb_adb_shell_okay)
+                    else current.message.orEmpty()
+                    AdbShellPhase.FAILED -> current.message.orEmpty()
+                    AdbShellPhase.CANCELLED -> current.message
+                        ?: stringResource(UsbR.string.usb_adb_shell_cancelled)
+                }
+                Text("${current.input}  $status", style = MaterialTheme.typography.labelLarge)
+                if (current.stdout.isNotEmpty()) {
+                    Text(stringResource(if (current.shellV2) UsbR.string.usb_adb_shell_stdout
+                        else UsbR.string.usb_adb_shell_merged_output),
+                        style = MaterialTheme.typography.labelMedium)
+                    Text(current.stdout)
+                }
+                if (current.stderr.isNotEmpty()) {
+                    Text(stringResource(UsbR.string.usb_adb_shell_stderr),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error)
+                    Text(current.stderr, color = MaterialTheme.colorScheme.error)
+                }
+                if (current.outputTruncated) {
+                    Text(stringResource(UsbR.string.usb_adb_shell_output_truncated),
+                        color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
     }
 }

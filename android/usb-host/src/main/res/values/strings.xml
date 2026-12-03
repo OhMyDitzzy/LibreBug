@@ -12,9 +12,27 @@
     <string name="usb_adb_handshake_not_started">LibreBug has not started the ADB handshake yet, so the target’s ADB authorization prompt will not appear.</string>
     <string name="usb_adb_handshaking">Starting the ADB connection handshake…</string>
     <string name="usb_adb_waiting_authorization">Waiting for USB debugging approval on the target device…</string>
-    <string name="usb_adb_ready">ADB authenticated. No ADB services are available yet.</string>
+    <string name="usb_adb_ready">ADB authenticated. Single-command shell is available; other ADB services are not implemented yet.</string>
     <string name="usb_adb_handshake_failed">The ADB connection failed. Disconnect and try again.</string>
     <string name="usb_adb_handshake_cancelled">The ADB handshake was cancelled.</string>
+    <string name="usb_adb_shell_title">ADB shell console</string>
+    <string name="usb_adb_shell_input_hint">Enter adb shell &lt;command&gt; (for example: adb shell id)</string>
+    <string name="usb_adb_shell_run">Run</string>
+    <string name="usb_adb_shell_cancel">Cancel command</string>
+    <string name="usb_adb_shell_syntax">Use one command in the form adb shell &lt;command&gt;.</string>
+    <string name="usb_adb_shell_running">Running…</string>
+    <string name="usb_adb_shell_cancelling">Cancelling…</string>
+    <string name="usb_adb_shell_cancelled">Local operation cancelled. Target process termination is not confirmed.</string>
+    <string name="usb_adb_shell_legacy_exit_unknown">Complete. Legacy shell does not report an exit code.</string>
+    <string name="usb_adb_shell_exit_code">Shell exit code: %1$d</string>
+    <string name="usb_adb_shell_okay">OKAY · exit code 0</string>
+    <string name="usb_adb_shell_failed">Shell failed (operation %1$d, channel %2$d, transport %3$d, decoder %4$d).</string>
+    <string name="usb_adb_shell_not_ready">ADB shell is not ready. Reconnect and try again.</string>
+    <string name="usb_adb_shell_start_failed">Could not start the ADB shell operation (code %1$d).</string>
+    <string name="usb_adb_shell_status_failed">Could not read the ADB shell operation status.</string>
+    <string name="usb_adb_shell_output_truncated">Output truncated at the display limit.</string>
+    <string name="usb_adb_shell_stdout">stdout</string>
+    <string name="usb_adb_shell_stderr">stderr</string>
     <string name="usb_fastboot_transport_only">The USB interface is open. Fastboot commands are not available yet.</string>
     <string name="usb_host_unavailable">This device does not support USB host mode.</string>
     <string name="usb_no_devices">No ADB or Fastboot interface found. Connect a device with a USB OTG cable. For ADB, enable USB debugging on the target device.</string>
@@ -38,4 +56,7 @@
     <string name="usb_busy">The USB interface is busy. Close other apps using this device and try again.</string>
     <string name="usb_native_failed">Could not open the USB interface (error %1$d).</string>
     <string name="usb_notification_channel">USB connections</string>
+    <string name="usb_adb_shell_service_failed">Could not send the shell request to the USB service.</string>
+    <string name="usb_adb_shell_cancel_failed">Could not request cancellation. Try Cancel again or disconnect.</string>
+    <string name="usb_adb_shell_merged_output">Legacy shell output (stdout and stderr combined)</string>
 </resources>

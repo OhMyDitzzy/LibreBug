@@ -19,9 +19,11 @@
  */
 
 #include "protocol/adb_handshake.hpp"
+#include "protocol/adb_shell.hpp"
 
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 namespace {
 
@@ -233,6 +235,26 @@ void testMalformedTokenAndIdentityFailure() {
     CHECK(missing.state() == AdbHandshakeState::Failed);
 }
 
+void testShellFeatureNegotiation() {
+    TestIdentity identity;
+    AdbHandshake handshake(identity);
+    std::vector<AdbPacket> outbound;
+    CHECK(handshake.start(&outbound) == AdbHandshakeError::None);
+    auto peer = peerConnect();
+    const std::string banner = "device::product:x;features=shell_v2,stat_v2";
+    peer.payload.assign(banner.begin(), banner.end());
+    peer.header.dataLength = static_cast<std::uint32_t>(peer.payload.size());
+    CHECK(handshake.receive(peer, &outbound) == AdbHandshakeError::None);
+    CHECK(handshake.peerSupportsShellV2());
+
+    const std::string similar = "device::features=shell_v20";
+    CHECK(!librebug::adbBannerAdvertisesFeature(
+        reinterpret_cast<const std::uint8_t*>(similar.data()), similar.size(), "shell_v2"));
+    const std::string duplicate = "device::features=shell_v2;features=other";
+    CHECK(!librebug::adbBannerAdvertisesFeature(
+        reinterpret_cast<const std::uint8_t*>(duplicate.data()), duplicate.size(), "shell_v2"));
+}
+
 }
 
 int main() {
@@ -241,5 +263,6 @@ int main() {
     testMissingPrivateKeyRequestsPublicKey();
     testPeerVersionAndBannerValidation();
     testMalformedTokenAndIdentityFailure();
-    std::cout << "ADB handshake tests passed: CNXN, AUTH, bounds and malformed transcript\n";
+    testShellFeatureNegotiation();
+    std::cout << "ADB handshake tests passed: CNXN, AUTH, shell feature, bounds and malformed transcript\n";
 }

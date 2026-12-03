@@ -20,7 +20,30 @@
 
 package com.ditzzy.librebug.nativebridge
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+data class NativeAdbShellSnapshot(
+    val status: Int,
+    val error: Int,
+    val channelError: Int,
+    val streamError: Int,
+    val decoderError: Int,
+    val shellV2: Boolean,
+    val exitCodeKnown: Boolean,
+    val exitCode: Int,
+    val outputTruncated: Boolean,
+    val stdout: ByteArray,
+    val stderr: ByteArray,
+)
+
 object NativeUsbSession {
+    const val SHELL_IDLE = 0
+    const val SHELL_RUNNING = 1
+    const val SHELL_COMPLETE = 2
+    const val SHELL_FAILED = 3
+    const val SHELL_CANCELLED = 4
+
     fun openSession(fd: Int, number: Int, alternate: Int, input: Int, output: Int,
                     protocol: Int, generation: Long): Long =
         NativeBridge.openSession(fd, number, alternate, input, output, protocol, generation)
@@ -40,4 +63,37 @@ object NativeUsbSession {
 
     fun adbHandshakeFailureDetails(id: Long, generation: Long): String =
         NativeBridge.adbHandshakeFailureDetails(id, generation)
+
+    fun startAdbShell(id: Long, generation: Long, command: String): Int =
+        NativeBridge.startAdbShell(id, generation, command.toByteArray(Charsets.UTF_8))
+
+    fun cancelAdbShell(id: Long, generation: Long): Int =
+        NativeBridge.cancelAdbShell(id, generation)
+
+    fun adbShellSnapshot(id: Long, generation: Long): NativeAdbShellSnapshot {
+        val encoded = NativeBridge.adbShellSnapshot(id, generation)
+        require(encoded.size >= SHELL_SNAPSHOT_HEADER_SIZE)
+        val buffer = ByteBuffer.wrap(encoded).order(ByteOrder.LITTLE_ENDIAN)
+        val status = buffer.int
+        val error = buffer.int
+        val channelError = buffer.int
+        val streamError = buffer.int
+        val decoderError = buffer.int
+        val shellV2 = buffer.int != 0
+        val exitCodeKnown = buffer.int != 0
+        val exitCode = buffer.int
+        val outputTruncated = buffer.int != 0
+        val stdoutLength = buffer.int
+        val stderrLength = buffer.int
+        require(stdoutLength >= 0 && stderrLength >= 0 &&
+            stdoutLength.toLong() + stderrLength == buffer.remaining().toLong())
+        val stdout = ByteArray(stdoutLength)
+        val stderr = ByteArray(stderrLength)
+        buffer.get(stdout)
+        buffer.get(stderr)
+        return NativeAdbShellSnapshot(status, error, channelError, streamError, decoderError,
+            shellV2, exitCodeKnown, exitCode, outputTruncated, stdout, stderr)
+    }
+
+    private const val SHELL_SNAPSHOT_HEADER_SIZE = 44
 }

@@ -117,3 +117,15 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+      - name: Run USB lifecycle and shell parser unit tests
+        run: ./gradlew --no-daemon --max-workers=2 --console=plain :usb-host:testDebugUnitTest
+
+      - name: Upload USB host unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: usb-host-unit-test-reports
+          path: android/usb-host/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14

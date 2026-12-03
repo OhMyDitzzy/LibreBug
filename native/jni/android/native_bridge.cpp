@@ -20,12 +20,15 @@
 
 #include "core/native_runtime.hpp"
 #include "protocol/adb_rsa_identity.hpp"
+#include "protocol/adb_shell.hpp"
 #include "transport/usb_session.hpp"
 
 #include <libusb.h>
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 #include <new>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -38,6 +41,13 @@ void wipe(std::vector<std::uint8_t>* bytes) noexcept {
     volatile std::uint8_t* data = bytes->data();
     for (std::size_t i = 0; i < bytes->size(); ++i) { data[i] = 0; }
     bytes->clear();
+}
+
+void putLittleEndian32(std::uint8_t* output, std::uint32_t value) noexcept {
+    output[0] = static_cast<std::uint8_t>(value);
+    output[1] = static_cast<std::uint8_t>(value >> 8);
+    output[2] = static_cast<std::uint8_t>(value >> 16);
+    output[3] = static_cast<std::uint8_t>(value >> 24);
 }
 
 jlong openSession(JNIEnv*, jobject, jint fd, jint number, jint alternate,
@@ -114,6 +124,66 @@ jint adbHandshakeStatus(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
         return static_cast<jint>(librebug::usbSessions().adbHandshakeSnapshot(id, generation).status);
     } catch (...) {
         return static_cast<jint>(librebug::AdbHandshakeWorkerStatus::Failed);
+    }
+}
+
+jint startAdbShell(JNIEnv* env, jobject, jlong id, jlong generation,
+                   jbyteArray encodedCommand) noexcept {
+    if (encodedCommand == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+    const jsize length = env->GetArrayLength(encodedCommand);
+    if (env->ExceptionCheck()) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (length <= 0 || static_cast<std::size_t>(length) > librebug::kAdbServiceNameLimit) {
+        return LIBUSB_ERROR_INVALID_PARAM;
+    }
+    try {
+        std::vector<std::uint8_t> commandBytes(static_cast<std::size_t>(length));
+        env->GetByteArrayRegion(encodedCommand, 0, length,
+                                reinterpret_cast<jbyte*>(commandBytes.data()));
+        if (env->ExceptionCheck()) { return LIBUSB_ERROR_INVALID_PARAM; }
+        std::string command(reinterpret_cast<const char*>(commandBytes.data()), commandBytes.size());
+        return librebug::usbSessions().startAdbShell(id, generation, std::move(command));
+    } catch (const std::bad_alloc&) {
+        return LIBUSB_ERROR_NO_MEM;
+    } catch (...) {
+        return LIBUSB_ERROR_OTHER;
+    }
+}
+
+jint cancelAdbShell(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
+    try { return librebug::usbSessions().cancelAdbShell(id, generation); }
+    catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
+jbyteArray adbShellSnapshot(JNIEnv* env, jobject, jlong id, jlong generation) noexcept {
+    try {
+        const auto snapshot = librebug::usbSessions().adbShellSnapshot(id, generation);
+        constexpr std::size_t headerSize = 44;
+        const auto outputSize = snapshot.stdoutBytes.size() + snapshot.stderrBytes.size();
+        if (outputSize > static_cast<std::size_t>(std::numeric_limits<jsize>::max()) - headerSize) {
+            return nullptr;
+        }
+        std::vector<std::uint8_t> encoded(headerSize + outputSize, 0);
+        putLittleEndian32(encoded.data(), static_cast<std::uint32_t>(snapshot.status));
+        putLittleEndian32(encoded.data() + 4, static_cast<std::uint32_t>(snapshot.error));
+        putLittleEndian32(encoded.data() + 8, static_cast<std::uint32_t>(snapshot.channelError));
+        putLittleEndian32(encoded.data() + 12, static_cast<std::uint32_t>(snapshot.streamError));
+        putLittleEndian32(encoded.data() + 16, static_cast<std::uint32_t>(snapshot.decoderError));
+        putLittleEndian32(encoded.data() + 20, snapshot.shellV2 ? 1U : 0U);
+        putLittleEndian32(encoded.data() + 24, snapshot.exitCodeKnown ? 1U : 0U);
+        putLittleEndian32(encoded.data() + 28, snapshot.exitCode);
+        putLittleEndian32(encoded.data() + 32, snapshot.outputTruncated ? 1U : 0U);
+        putLittleEndian32(encoded.data() + 36, static_cast<std::uint32_t>(snapshot.stdoutBytes.size()));
+        putLittleEndian32(encoded.data() + 40, static_cast<std::uint32_t>(snapshot.stderrBytes.size()));
+        std::copy(snapshot.stdoutBytes.begin(), snapshot.stdoutBytes.end(), encoded.begin() + headerSize);
+        std::copy(snapshot.stderrBytes.begin(), snapshot.stderrBytes.end(),
+                  encoded.begin() + headerSize + snapshot.stdoutBytes.size());
+        auto result = env->NewByteArray(static_cast<jsize>(encoded.size()));
+        if (result == nullptr) { return nullptr; }
+        env->SetByteArrayRegion(result, 0, static_cast<jsize>(encoded.size()),
+                                reinterpret_cast<const jbyte*>(encoded.data()));
+        return env->ExceptionCheck() ? nullptr : result;
+    } catch (...) {
+        return nullptr;
     }
 }
 
@@ -208,10 +278,13 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeCancelAdbHandshake", "(JJ)I", reinterpret_cast<void*>(cancelAdbHandshake)},
         {"nativeAdbHandshakeStatus", "(JJ)I", reinterpret_cast<void*>(adbHandshakeStatus)},
         {"nativeAdbHandshakeFailureDetails", "(JJ)Ljava/lang/String;", reinterpret_cast<void*>(adbHandshakeFailureDetails)},
+        {"nativeStartAdbShell", "(JJ[B)I", reinterpret_cast<void*>(startAdbShell)},
+        {"nativeCancelAdbShell", "(JJ)I", reinterpret_cast<void*>(cancelAdbShell)},
+        {"nativeAdbShellSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbShellSnapshot)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},
         {"nativeUsbVersion", "()Ljava/lang/String;", reinterpret_cast<void*>(usbVersion)},
     };
-    const jint result = env->RegisterNatives(bridge, methods, 9);
+    const jint result = env->RegisterNatives(bridge, methods, 12);
     env->DeleteLocalRef(bridge);
     return result == JNI_OK ? JNI_VERSION_1_6 : JNI_ERR;
 }

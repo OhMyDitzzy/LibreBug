@@ -144,6 +144,12 @@ UsbBackend& systemUsbBackend() noexcept {
 }
 
 UsbSession::~UsbSession() {
+    cancelAdbHandshake();
+    if (adbShellOperation_ != nullptr) {
+        adbShellOperation_->cancel();
+        adbShellOperation_->join();
+        adbShellOperation_.reset();
+    }
     if (adbHandshakeWorker_ != nullptr) {
         adbHandshakeWorker_->cancel();
         adbHandshakeWorker_->join();
@@ -202,12 +208,45 @@ int UsbSession::startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noe
 }
 
 void UsbSession::cancelAdbHandshake() noexcept {
+    if (adbShellOperation_ != nullptr) { adbShellOperation_->cancel(); }
     if (adbHandshakeWorker_ != nullptr) { adbHandshakeWorker_->cancel(); }
 }
 
 AdbHandshakeWorkerSnapshot UsbSession::adbHandshakeSnapshot() const noexcept {
     return adbHandshakeWorker_ == nullptr ? AdbHandshakeWorkerSnapshot{}
                                           : adbHandshakeWorker_->snapshot();
+}
+
+int UsbSession::startAdbShell(std::string command) noexcept {
+    if (protocol_ != 1 || adbHandshakeWorker_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    const auto handshake = adbHandshakeWorker_->snapshot();
+    if (handshake.status != AdbHandshakeWorkerStatus::Ready) { return LIBUSB_ERROR_BUSY; }
+    std::string service;
+    const auto serviceError = makeAdbShellService(handshake.peerSupportsShellV2, command, &service);
+    if (serviceError == AdbShellServiceError::AllocationFailure) { return LIBUSB_ERROR_NO_MEM; }
+    if (serviceError == AdbShellServiceError::ServiceTooLong) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (serviceError != AdbShellServiceError::None) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (adbShellOperation_ != nullptr) {
+        return adbShellOperation_->submit(std::move(command)) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    }
+    try {
+        auto operation = std::make_unique<AdbShellOperation>(
+            *adbHandshakeWorker_, std::move(command), handshake.peerSupportsShellV2);
+        if (!operation->start()) { return LIBUSB_ERROR_INVALID_PARAM; }
+        adbShellOperation_ = std::move(operation);
+        return LIBUSB_SUCCESS;
+    } catch (...) {
+        return LIBUSB_ERROR_NO_MEM;
+    }
+}
+
+void UsbSession::cancelAdbShell() noexcept {
+    if (adbShellOperation_ != nullptr) { adbShellOperation_->cancel(); }
+}
+
+AdbShellOperationSnapshot UsbSession::adbShellSnapshot() const {
+    return adbShellOperation_ == nullptr ? AdbShellOperationSnapshot{}
+                                         : adbShellOperation_->snapshot();
 }
 
 AdbChannelSubmission UsbSession::submitAdbChannel(AdbChannelCommand command) noexcept {
@@ -285,6 +324,35 @@ AdbHandshakeWorkerSnapshot UsbSessionRegistry::adbHandshakeSnapshot(
         return invalid;
     }
     return session_->adbHandshakeSnapshot();
+}
+
+int UsbSessionRegistry::startAdbShell(std::int64_t id, std::int64_t generation,
+                                      std::string command) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startAdbShell(std::move(command));
+}
+
+int UsbSessionRegistry::cancelAdbShell(std::int64_t id,
+                                       std::int64_t generation) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    session_->cancelAdbShell();
+    return LIBUSB_SUCCESS;
+}
+
+AdbShellOperationSnapshot UsbSessionRegistry::adbShellSnapshot(
+    std::int64_t id, std::int64_t generation) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_ || !session_ || id != id_ || generation != generation_) {
+        AdbShellOperationSnapshot invalid;
+        invalid.status = AdbShellOperationStatus::Failed;
+        invalid.error = AdbShellOperationError::ChannelFailure;
+        return invalid;
+    }
+    return session_->adbShellSnapshot();
 }
 
 AdbChannelSubmission UsbSessionRegistry::submitAdbChannel(std::int64_t id, std::int64_t generation,

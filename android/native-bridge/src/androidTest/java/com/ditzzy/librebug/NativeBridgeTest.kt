@@ -63,4 +63,15 @@ class NativeBridgeTest {
             Arrays.fill(identity, 0)
         }
     }
+    @Test fun rejectsStaleShellSessionsAndDecodesBoundedFailureStatus() {
+        assertEquals(-5, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, "id".toByteArray()))
+        assertEquals(-2, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, byteArrayOf()))
+        assertEquals(-5, NativeBridge.cancelAdbShell(Long.MAX_VALUE, 1))
+        val snapshot = NativeUsbSession.adbShellSnapshot(Long.MAX_VALUE, 1)
+        assertEquals(NativeUsbSession.SHELL_FAILED, snapshot.status)
+        assertFalse(snapshot.exitCodeKnown)
+        assertTrue(snapshot.stdout.isEmpty())
+        assertTrue(snapshot.stderr.isEmpty())
+    }
+
 }

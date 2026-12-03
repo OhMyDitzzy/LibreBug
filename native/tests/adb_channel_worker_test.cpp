@@ -19,6 +19,8 @@
  */
 
 #include "transport/adb_handshake_worker.hpp"
+#include "transport/adb_shell_operation.hpp"
+#include "fixtures/adb_shell_known_answer.hpp"
 #include "transport/usb_session.hpp"
 
 #include <libusb.h>
@@ -31,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -213,10 +216,16 @@ public:
     AdbUsbTransport transport;
     AdbHandshakeWorker worker;
     explicit Fixture(std::chrono::milliseconds timeout = 1s,
-                     std::uint32_t version = kAdbProtocolVersion, std::uint32_t payload = 64)
+                     std::uint32_t version = kAdbProtocolVersion, std::uint32_t payload = 64,
+                     bool shellV2 = false)
         : transport(std::make_unique<PipeBackend>(pipe), 0x81, 2, 64),
           worker(transport, std::make_unique<UnusedIdentity>(), timeout, 1s, true) {
-        pipe->inject(peer(AdbCommand::Connect, version, payload, {'d', 'e', 'v', 'i', 'c', 'e', ':', ':'}));
+        std::vector<std::uint8_t> banner{'d', 'e', 'v', 'i', 'c', 'e', ':', ':'};
+        if (shellV2) {
+            const std::string features{"features=shell_v2"};
+            banner.insert(banner.end(), features.begin(), features.end());
+        }
+        pipe->inject(peer(AdbCommand::Connect, version, payload, std::move(banner)));
         CHECK(worker.start());
         waitUntil([&] { return worker.snapshot().status != AdbHandshakeWorkerStatus::Running; });
         CHECK(worker.snapshot().status == AdbHandshakeWorkerStatus::Ready);
@@ -249,6 +258,268 @@ public:
         return result.localId;
     }
 };
+
+std::vector<std::uint8_t> shellFrame(std::uint8_t id,
+                                     std::vector<std::uint8_t> payload) {
+    const auto length = static_cast<std::uint32_t>(payload.size());
+    std::vector<std::uint8_t> frame{
+        id, static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(length >> 8),
+        static_cast<std::uint8_t>(length >> 16), static_cast<std::uint8_t>(length >> 24)};
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    return frame;
+}
+
+void testShellV2OperationAndBoundedOutput() {
+    Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+    CHECK(fixture.worker.snapshot().peerSupportsShellV2);
+    AdbShellOperation operation(fixture.worker, "id", true, 4s, 2);
+    CHECK(operation.start());
+    fixture.pipe->waitPackets(2);
+    auto packets = fixture.pipe->packets();
+    CHECK(packets[1].header.command == AdbCommand::Open);
+    CHECK(packets[1].payload == std::vector<std::uint8_t>({
+        's','h','e','l','l',',','v','2',',','r','a','w',':','i','d',0}));
+    const auto localId = packets[1].header.arg0;
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, localId));
+    waitUntil([&] { return fixture.worker.channelSnapshot(localId)->state == AdbChannelState::Open; });
+
+    auto frames = shellFrame(1, {'o', 'u', 't'});
+    auto stderrFrame = shellFrame(2, {'b', 'a', 'd'});
+    auto exitFrame = shellFrame(3, {7});
+    frames.insert(frames.end(), stderrFrame.begin(), stderrFrame.end());
+    frames.insert(frames.end(), exitFrame.begin(), exitFrame.end());
+    fixture.pipe->inject(peer(AdbCommand::Write, 90, localId, std::move(frames)));
+    waitUntil([&] { return operation.snapshot().exitCodeKnown; });
+    fixture.pipe->inject(peer(AdbCommand::Close, 90, localId));
+    waitUntil([&] { return operation.snapshot().status == AdbShellOperationStatus::Complete; });
+    const auto result = operation.snapshot();
+    CHECK(result.shellV2 && result.exitCodeKnown && result.exitCode == 7);
+    CHECK(result.stdoutBytes == std::vector<std::uint8_t>({'o', 'u'}));
+    CHECK(result.stderrBytes == std::vector<std::uint8_t>({'b', 'a'}));
+    CHECK(result.outputTruncated);
+    operation.join();
+}
+
+void testLegacyShellStatusAndCancellation() {
+    Fixture fixture(2s, kAdbProtocolVersion, 64, false);
+    CHECK(!fixture.worker.snapshot().peerSupportsShellV2);
+    AdbShellOperation operation(fixture.worker, "id", false, 4s, 64);
+    CHECK(operation.start());
+    fixture.pipe->waitPackets(2);
+    auto packets = fixture.pipe->packets();
+    CHECK(packets[1].payload == std::vector<std::uint8_t>({'s','h','e','l','l',':','i','d',0}));
+    const auto localId = packets[1].header.arg0;
+    fixture.pipe->inject(peer(AdbCommand::Okay, 91, localId));
+    waitUntil([&] { return fixture.worker.channelSnapshot(localId)->state == AdbChannelState::Open; });
+    fixture.pipe->inject(peer(AdbCommand::Write, 91, localId, {'o','k','\n'}));
+    waitUntil([&] { return operation.snapshot().stdoutBytes.size() == 3; });
+    fixture.pipe->inject(peer(AdbCommand::Close, 91, localId));
+    waitUntil([&] { return operation.snapshot().status == AdbShellOperationStatus::Complete; });
+    auto result = operation.snapshot();
+    CHECK(!result.shellV2 && !result.exitCodeKnown);
+    CHECK(result.stdoutBytes == std::vector<std::uint8_t>({'o','k','\n'}));
+    operation.join();
+
+    Fixture cancelFixture(2s, kAdbProtocolVersion, 64, true);
+    AdbShellOperation cancelled(cancelFixture.worker, "id", true, 4s, 64);
+    CHECK(cancelled.start());
+    cancelFixture.pipe->waitPackets(2);
+    const auto cancelOpen = cancelFixture.pipe->packets()[1];
+    const auto cancelId = cancelOpen.header.arg0;
+    cancelFixture.pipe->inject(peer(AdbCommand::Okay, 92, cancelId));
+    waitUntil([&] { return cancelFixture.worker.channelSnapshot(cancelId)->state == AdbChannelState::Open; });
+    cancelled.cancel();
+    waitUntil([&] {
+        const auto captured = cancelFixture.pipe->packets();
+        return std::any_of(captured.begin(), captured.end(), [cancelId](const AdbPacket& packet) {
+            return packet.header.command == AdbCommand::Close && packet.header.arg0 == cancelId;
+        });
+    });
+    cancelFixture.pipe->inject(peer(AdbCommand::Close, 92, cancelId));
+    waitUntil([&] { return cancelled.snapshot().status == AdbShellOperationStatus::Cancelled; });
+    cancelled.join();
+}
+
+void waitForLocalClose(Fixture& fixture, std::uint32_t localId) {
+    waitUntil([&] {
+        const auto packets = fixture.pipe->packets();
+        return std::any_of(packets.begin(), packets.end(), [localId](const AdbPacket& packet) {
+            return packet.header.command == AdbCommand::Close && packet.header.arg0 == localId;
+        });
+    });
+}
+
+void testShellTerminalFramesAndFailures() {
+    // Final output can be queued before the service worker observes OPEN's OKAY.
+    for (const bool v2 : {false, true}) {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, v2);
+        AdbShellOperation operation(fixture.worker, "id", v2, 1s, 64);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        const auto id = fixture.pipe->packets()[1].header.arg0;
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        auto data = v2 ? shellFrame(3, {0}) : std::vector<std::uint8_t>{'x'};
+        fixture.pipe->inject(peer(AdbCommand::Write, 90, id, std::move(data)));
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+        CHECK(operation.snapshot().status == AdbShellOperationStatus::Complete);
+        CHECK(operation.snapshot().exitCodeKnown == v2);
+        operation.join();
+    }
+    for (const bool malformed : {false, true}) {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        AdbShellOperation operation(fixture.worker, "id", true, 1s, 64);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        const auto id = fixture.pipe->packets()[1].header.arg0;
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        fixture.pipe->inject(peer(AdbCommand::Write, 90, id,
+            malformed ? std::vector<std::uint8_t>{9, 0, 0, 0, 0} : shellFrame(1, {'x'})));
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+        const auto result = operation.snapshot();
+        CHECK(result.status == AdbShellOperationStatus::Failed);
+        CHECK(result.decoderError == (malformed ? AdbShellDecoderError::InvalidPacketId
+                                               : AdbShellDecoderError::MissingExitCode));
+        operation.join();
+    }
+    Fixture rejectedFixture(2s);
+    AdbShellOperation rejected(rejectedFixture.worker, "id", false, 1s);
+    CHECK(rejected.start());
+    rejectedFixture.pipe->waitPackets(2);
+    const auto rejectedId = rejectedFixture.pipe->packets()[1].header.arg0;
+    rejectedFixture.pipe->inject(peer(AdbCommand::Close, 0, rejectedId));
+    waitUntil([&] { return rejected.snapshot().status != AdbShellOperationStatus::Running; });
+    CHECK(rejected.snapshot().status == AdbShellOperationStatus::Failed);
+    rejected.join();
+}
+
+void testShellEofFragmentationAndReuse() {
+    Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+    AdbShellOperation operation(fixture.worker, "cat", true, 1s, 64);
+    CHECK(operation.start());
+    std::uint32_t previousId = 0;
+    for (int iteration = 0; iteration < 12; ++iteration) {
+        if (iteration != 0) { CHECK(operation.submit("cat")); }
+        CHECK(!operation.submit("must not overlap"));
+        std::uint32_t id = 0;
+        waitUntil([&] {
+            for (const auto& packet : fixture.pipe->packets()) {
+                if (packet.header.command == AdbCommand::Open && packet.header.arg0 > previousId) {
+                    id = packet.header.arg0;
+                }
+            }
+            return id != 0;
+        });
+        CHECK(id > previousId);
+        previousId = id;
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        waitUntil([&] {
+            for (const auto& packet : fixture.pipe->packets()) {
+                if (packet.header.command == AdbCommand::Write && packet.header.arg0 == id) {
+                    CHECK(packet.payload == std::vector<std::uint8_t>(test::kShellV2CloseStdin.begin(),
+                                                                      test::kShellV2CloseStdin.end()));
+                    return true;
+                }
+            }
+            return false;
+        });
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        auto data = shellFrame(1, {'a', 0, 'b'});
+        const auto exit = shellFrame(3, {static_cast<std::uint8_t>(iteration)});
+        data.insert(data.end(), exit.begin(), exit.end());
+        for (const auto byte : data) {
+            const auto count = fixture.pipe->packets().size();
+            fixture.pipe->inject(peer(AdbCommand::Write, 90, id, {byte}));
+            waitUntil([&] {
+                const auto packets = fixture.pipe->packets();
+                return std::count_if(packets.begin() + static_cast<std::ptrdiff_t>(count),
+                    packets.end(), [id](const AdbPacket& packet) {
+                        return packet.header.command == AdbCommand::Okay && packet.header.arg0 == id;
+                    }) != 0;
+            });
+        }
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+        const auto result = operation.snapshot();
+        CHECK(result.status == AdbShellOperationStatus::Complete);
+        CHECK(result.exitCodeKnown && result.exitCode == iteration);
+        CHECK(result.stdoutBytes == std::vector<std::uint8_t>({'a', 0, 'b'}));
+        CHECK(result.stderrBytes.empty());
+        CHECK(!fixture.worker.channelSnapshot(id));
+    }
+    operation.join();
+}
+
+void testShellTimeoutDetachAndCancelledFrameWrite() {
+    {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        AdbShellOperation operation(fixture.worker, "sleep 60", true, 100ms);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        const auto id = fixture.pipe->packets()[1].header.arg0;
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        waitForLocalClose(fixture, id);
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+        CHECK(operation.snapshot().status == AdbShellOperationStatus::Failed);
+        CHECK(operation.snapshot().error == AdbShellOperationError::Timeout);
+        operation.join();
+    }
+    {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        AdbShellOperation operation(fixture.worker, "id", true, 1s);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        const auto id = fixture.pipe->packets()[1].header.arg0;
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        fixture.pipe->inject(peer(AdbCommand::Write, 90, id, shellFrame(3, {0})));
+        waitUntil([&] { return operation.snapshot().exitCodeKnown; });
+        CHECK(operation.snapshot().status == AdbShellOperationStatus::Running);
+        {
+            std::lock_guard<std::mutex> lock(fixture.pipe->mutex);
+            fixture.pipe->readFailure = std::make_pair(AdbIoStatus::Detached, std::size_t{0});
+            fixture.pipe->changed.notify_all();
+        }
+        waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+        CHECK(operation.snapshot().status == AdbShellOperationStatus::Failed);
+        CHECK(operation.snapshot().streamError == AdbStreamError::Detached);
+        operation.join();
+    }
+    {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        { std::lock_guard<std::mutex> lock(fixture.pipe->mutex); fixture.pipe->holdWrites = true; }
+        AdbShellOperation operation(fixture.worker, "id", true, 1s);
+        CHECK(operation.start());
+        fixture.pipe->waitActive(true);
+        operation.cancel();
+        waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+        CHECK(operation.snapshot().status == AdbShellOperationStatus::Cancelled);
+        CHECK(fixture.worker.snapshot().status == AdbHandshakeWorkerStatus::Cancelled);
+        operation.join();
+    }
+}
+
+void testShellCancellationDuringOpen() {
+    Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+    AdbShellOperation operation(fixture.worker, "id", true, 1s);
+    CHECK(operation.start());
+    fixture.pipe->waitPackets(2);
+    const auto id = fixture.pipe->packets()[1].header.arg0;
+    operation.cancel();
+    waitUntil([&] {
+        const auto view = fixture.worker.channelSnapshot(id);
+        return view && view->state == AdbChannelState::Closing;
+    });
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+    waitForLocalClose(fixture, id);
+    fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+    waitUntil([&] { return operation.snapshot().status != AdbShellOperationStatus::Running; });
+    CHECK(operation.snapshot().status == AdbShellOperationStatus::Cancelled);
+    CHECK(!fixture.worker.channelSnapshot(id));
+    CHECK(fixture.worker.snapshot().status == AdbHandshakeWorkerStatus::Ready);
+    operation.join();
+}
 
 void testCaptureChecksumModesAndPartialFrames() {
     const std::vector<std::uint8_t> connect{
@@ -518,9 +789,50 @@ void testRegistryGenerationAndTeardown() {
     CHECK(oldPipe->closed && backend.pipe->closed);
 }
 
+void testRegistryShellGenerationAndActiveTeardown() {
+    SessionBackend backend;
+    UsbSessionRegistry registry(backend);
+    UniqueFd borrowed(::open("/dev/null", O_RDONLY | O_CLOEXEC));
+    CHECK(borrowed.get() >= 0);
+    const auto id = registry.open(borrowed.get(), {0, 0, 0x81, 2, 1}, 9);
+    CHECK(id > 0);
+    CHECK(registry.startAdbShell(id, 8, "id") == LIBUSB_ERROR_NOT_FOUND);
+    const std::string banner = "device::features=shell_v2";
+    backend.pipe->inject(peer(AdbCommand::Connect, kAdbProtocolVersion, 64,
+        std::vector<std::uint8_t>(banner.begin(), banner.end())));
+    CHECK(registry.startAdbHandshake(id, 9, std::make_unique<UnusedIdentity>()) == 0);
+    waitUntil([&] { return registry.adbHandshakeSnapshot(id, 9).status == AdbHandshakeWorkerStatus::Ready; });
+    CHECK(registry.adbHandshakeSnapshot(id, 9).peerSupportsShellV2);
+    CHECK(registry.startAdbShell(id, 9, "") == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startAdbShell(id, 9, "id") == 0);
+    backend.pipe->waitPackets(2);
+    CHECK(registry.startAdbShell(id, 9, "id") == LIBUSB_ERROR_BUSY);
+    CHECK(registry.cancelAdbShell(id, 8) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.adbShellSnapshot(id, 8).status == AdbShellOperationStatus::Failed);
+    CHECK(registry.adbShellSnapshot(id, 9).status == AdbShellOperationStatus::Running);
+    CHECK(registry.close(id, 9) == 0);
+    CHECK(backend.pipe->closed && backend.pipe->handleClosed);
+    CHECK(fcntl(borrowed.get(), F_GETFD) >= 0);
+    CHECK(registry.cancelAdbShell(id, 9) == LIBUSB_ERROR_NOT_FOUND);
+}
+
 }
 
 int main() {
+    std::cout << "Running testRegistryShellGenerationAndActiveTeardown" << std::endl;
+    testRegistryShellGenerationAndActiveTeardown();
+    std::cout << "Running testShellCancellationDuringOpen" << std::endl;
+    testShellCancellationDuringOpen();
+    std::cout << "Running testShellTerminalFramesAndFailures" << std::endl;
+    testShellTerminalFramesAndFailures();
+    std::cout << "Running testShellEofFragmentationAndReuse" << std::endl;
+    testShellEofFragmentationAndReuse();
+    std::cout << "Running testShellTimeoutDetachAndCancelledFrameWrite" << std::endl;
+    testShellTimeoutDetachAndCancelledFrameWrite();
+    std::cout << "Running testShellV2OperationAndBoundedOutput" << std::endl;
+    testShellV2OperationAndBoundedOutput();
+    std::cout << "Running testLegacyShellStatusAndCancellation" << std::endl;
+    testLegacyShellStatusAndCancellation();
     std::cout << "Running testCaptureChecksumModesAndPartialFrames" << std::endl;
     testCaptureChecksumModesAndPartialFrames();
     std::cout << "Running testHandshakeAndCommandsWhileReadWaits" << std::endl;
