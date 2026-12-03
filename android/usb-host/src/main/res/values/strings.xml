@@ -28,6 +28,11 @@
     <string name="usb_adb_shell_okay">OKAY · exit code 0</string>
     <string name="usb_adb_shell_failed">Shell failed (operation %1$d, channel %2$d, transport %3$d, decoder %4$d).</string>
     <string name="usb_adb_shell_not_ready">ADB is not ready. Reconnect and try again.</string>
+    <string name="usb_adb_version_unavailable">Could not read the installed LibreBug version.</string>
+    <string name="usb_adb_serial_unavailable">The selected device has no readable USB serial. Use Devices to select it and omit -s.</string>
+    <string name="usb_adb_serial_not_found">No accessible ADB device matches that exact USB serial. Check adb devices.</string>
+    <string name="usb_adb_different_target">That serial belongs to a different device. Select it using Devices and wait for ADB ready.</string>
+    <string name="usb_adb_serial_ambiguous">Multiple USB devices report that serial. Disconnect the duplicate or select a device using Devices and omit -s.</string>
     <string name="usb_adb_shell_start_failed">Could not start the ADB operation (code %1$d).</string>
     <string name="usb_adb_shell_status_failed">Could not read the ADB operation status.</string>
     <string name="usb_adb_shell_output_truncated">Output truncated at the display limit.</string>

@@ -24,6 +24,53 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConsoleInputTest {
+    @Test fun helpAndVersionAreStrictLocalCommandsWithAliases() {
+        for (input in listOf("adb help", "adb --help", "  adb\t--help  ")) {
+            assertEquals(ConsoleInput.Help, parseConsoleInput(input))
+            assertTrue(parseConsoleInput(input)!!.isLocal)
+        }
+        for (input in listOf("adb version", "adb --version")) {
+            assertEquals(ConsoleInput.Version, parseConsoleInput(input))
+            assertTrue(parseConsoleInput(input)!!.isLocal)
+        }
+        for (input in listOf("adb help extra", "adb --version extra", "adb --help; reboot", "adb version | cat",
+                "adb -s SERIAL help", "adb -s SERIAL --version", "adb -s SERIAL devices", "adb --help\nadb reboot")) {
+            assertNull(input, parseConsoleInput(input))
+        }
+    }
+
+    @Test fun targetSelectorIsRemovedOnlyFromTheHostPrefixAndPreservesTheShellProgram() {
+        val program = "printf '%s' \"a b\" | cat; echo -s OTHER; echo \\\"literal\\\""
+        val request = parseConsoleInput("  adb\t-s 'SERIAL123' shell\t$program") as ConsoleInput.Execute
+        assertEquals("SERIAL123", request.targetSerial)
+        assertEquals("adb shell $program", request.input)
+        assertEquals(program, (parseAdbConsoleInput(request.input) as AdbConsoleCommand.Shell).command)
+        assertFalse(request.isLocal)
+        assertNull((parseConsoleInput("adb shell echo -s OTHER") as ConsoleInput.Execute).targetSerial)
+        assertEquals(ConsoleInput.Execute("adb reboot recovery", "SERIAL123"),
+            parseConsoleInput("adb -s SERIAL123 reboot recovery"))
+        assertEquals(ConsoleInput.Push("/sdcard/", targetSerial = "SERIAL123"),
+            parseConsoleInput("adb -s SERIAL123 push @file /sdcard/"))
+        assertEquals(ConsoleInput.Push("/sdcard/", "/sdcard/a b.txt", "SERIAL123"),
+            parseConsoleInput("adb -s SERIAL123 push '/sdcard/a b.txt' /sdcard/"))
+        assertEquals(ConsoleInput.Pull("/sdcard/a b.txt", "SERIAL123"),
+            parseConsoleInput("adb -s SERIAL123 pull '/sdcard/a b.txt'"))
+    }
+
+    @Test fun invalidSelectorsCannotFallBackToADefaultTarget() {
+        for (input in listOf("adb -s", "adb -s SERIAL", "adb -s '' shell id", "adb -s -s SERIAL shell id",
+                "adb -s SERIAL -s OTHER shell id", "adb -sSERIAL shell id", "adb -d shell id", "adb -t 1 shell id",
+                "adb -s SERIAL shell", "adb -s SERIAL push @file /x extra", "adb push -s SERIAL @file /x",
+                "adb -s SERIAL reboot fastboot", "adb -s 'broken shell id")) {
+            assertNull(input, parseConsoleInput(input))
+        }
+        for (serial in listOf("usb:/dev/bus/usb/001/002", "a b", "a\tb", "a\nb", "a\u0000b", "a\u001bb",
+                "a;b", "a|b", "x".repeat(161), "\uD800")) {
+            assertNull(serial, parseConsoleInput("adb -s ${quoteConsoleArgument(serial)} shell id"))
+        }
+        assertNotNull(parseConsoleInput("adb -s ${"x".repeat(160)} shell id"))
+    }
+
     @Test fun devicesCommandsAreLocalAndAcceptOnlyTheLongListingFlag() {
         assertEquals(ConsoleInput.Devices(), parseConsoleInput("adb devices"))
         assertEquals(ConsoleInput.Devices(true), parseConsoleInput("  adb\tdevices -l  "))

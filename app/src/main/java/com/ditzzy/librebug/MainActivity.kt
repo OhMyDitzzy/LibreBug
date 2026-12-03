@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
     private var metadataVersion = 0L
     private var dropPermission: DragAndDropPermissions? = null
     private var pendingCandidateKey: String? = null
-    private var pendingPullPath: String? = null
+    private var pendingPullInput: String? = null
     private var pendingManualPush: ManualPushRequest? = null
     private var pickerGeneration = -1L
     private var input by mutableStateOf("adb shell id")
@@ -78,11 +78,16 @@ class MainActivity : ComponentActivity() {
     }
     private val createDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         pickerOpen = false
-        val path = pendingPullPath
-        pendingPullPath = null
-        if (uri != null && path != null) {
-            val name = consoleDisplayName(path.substringAfterLast('/'))
-            if (!controller.runAdbTransfer(AdbOperationKind.SYNC_PULL, uri, path, pickerGeneration, name))
+        val command = pendingPullInput
+        val request = command?.let(::parseConsoleInput) as? ConsoleInput.Pull
+        pendingPullInput = null
+        if (uri != null && request != null) {
+            if (command != input) {
+                message = getString(R.string.console_command_changed); return@registerForActivityResult
+            }
+            val name = consoleDisplayName(request.remotePath.substringAfterLast('/'))
+            if (!controller.runAdbTransfer(AdbOperationKind.SYNC_PULL, uri, request.remotePath, pickerGeneration,
+                    name, targetSerial = request.targetSerial))
                 message = getString(R.string.console_not_ready)
         }
     }
@@ -126,7 +131,7 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.takeIf { it.getString("runtimeId") == controller.runtimeId }?.let { saved ->
             pickerGeneration = saved.getLong("pickerGeneration", -1)
             pickerOpen = saved.getBoolean("pickerOpen")
-            pendingPullPath = saved.getString("pullPath")
+            pendingPullInput = saved.getString("pullInput")
             pendingManualPush = saved.getString("manualPushInput")?.let { manualPushRequest(it, pickerGeneration) }
             if (saved.getBoolean("dropAttachment")) message = getString(R.string.console_drop_reattach)
             saved.getString("attachmentUri")?.let { uri ->
@@ -202,7 +207,7 @@ class MainActivity : ComponentActivity() {
                     // Preserve the actual basename for a directory destination; display labels may be truncated.
                     attachment = ConsoleAttachment(uri.toString(), displayName, generation, permission != null,
                         name.takeIf { it.length <= 4095 } ?: "")
-                    if (!input.trimStart().startsWith("adb push ")) {
+                    if (parseConsoleInput(input) !is ConsoleInput.Push && !input.trimStart().startsWith("adb push ")) {
                         val component = displayName.replace('/', '_').replace(',', '_')
                         val path = "/sdcard/Download/$component"
                         input = "adb push @file ${quoteConsoleArgument(path)}"
@@ -223,15 +228,17 @@ class MainActivity : ComponentActivity() {
     private fun runInput() {
         if (preparing || pickerOpen) return
         message = null
-        when (val request = parseConsoleInput(input)) {
+        val request = parseConsoleInput(input)
+        if (request != null && !request.isLocal && !controller.checkAdbTarget(input)) return
+        when (request) {
             null -> message = getString(R.string.console_invalid_command)
-            is ConsoleInput.Devices -> {
+            ConsoleInput.Help, ConsoleInput.Version, is ConsoleInput.Devices -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
-                if (!controller.runAdbDevices(input)) message = getString(R.string.console_not_ready)
+                if (!controller.runLocalAdbCommand(input)) message = getString(R.string.console_not_ready)
             }
             is ConsoleInput.Execute -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
-                if (!controller.runAdbCommand(request.input)) message = getString(R.string.console_not_ready)
+                if (!controller.runAdbCommand(input)) message = getString(R.string.console_not_ready)
             }
             is ConsoleInput.Push -> {
                 if (request.localPath != null) {
@@ -247,25 +254,27 @@ class MainActivity : ComponentActivity() {
                 }
                 val file = attachment
                 if (file == null) { chooseAttachment(); return }
-                if (startPush(Uri.parse(file.uri), request.remotePath, file.generation, file.fileName)) removeAttachment()
+                if (startPush(Uri.parse(file.uri), request.remotePath, file.generation, file.fileName,
+                        targetSerial = request.targetSerial)) removeAttachment()
             }
             is ConsoleInput.Pull -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
-                pendingPullPath = request.remotePath
+                pendingPullInput = input
                 pickerGeneration = controller.transferGeneration()
                 pickerOpen = true
                 try { createDocument.launch(consoleDisplayName(request.remotePath.substringAfterLast('/'))) }
                 catch (_: RuntimeException) {
-                    pickerOpen = false; pendingPullPath = null; message = getString(R.string.console_picker_failed)
+                    pickerOpen = false; pendingPullInput = null; message = getString(R.string.console_picker_failed)
                 }
             }
         }
     }
 
-    private fun startPush(uri: Uri, remotePath: String, generation: Long, fileName: String, localPath: String? = null): Boolean {
+    private fun startPush(uri: Uri, remotePath: String, generation: Long, fileName: String,
+                          localPath: String? = null, targetSerial: String? = null): Boolean {
         val destination = resolvePushDestination(remotePath, fileName)
         if (destination == null) { message = getString(R.string.console_invalid_destination); return false }
-        if (!controller.runAdbTransfer(AdbOperationKind.SYNC_PUSH, uri, destination, generation, fileName, localPath)) {
+        if (!controller.runAdbTransfer(AdbOperationKind.SYNC_PUSH, uri, destination, generation, fileName, localPath, targetSerial)) {
             message = getString(R.string.console_not_ready); return false
         }
         return true
@@ -275,7 +284,7 @@ class MainActivity : ComponentActivity() {
         val request = parseConsoleInput(command) as? ConsoleInput.Push ?: return null
         val path = request.localPath ?: return null
         val documentId = manualStorageDocumentId(path, Environment.getExternalStorageDirectory().absolutePath) ?: return null
-        return ManualPushRequest(command, path, request.remotePath, documentId, generation)
+        return ManualPushRequest(command, path, request.remotePath, documentId, generation, request.targetSerial)
     }
 
     private fun prepareManualPush(pending: ManualPushRequest, uri: Uri, requestPermission: Boolean) {
@@ -297,7 +306,7 @@ class MainActivity : ComponentActivity() {
                     pending.generation != controller.transferGeneration() -> message = getString(R.string.console_session_changed)
                     pending.input != input -> message = getString(R.string.console_command_changed)
                     failure == null -> startPush(uri, pending.remotePath, pending.generation,
-                        pending.localPath.substringAfterLast('/'), pending.localPath)
+                        pending.localPath.substringAfterLast('/'), pending.localPath, pending.targetSerial)
                     requestPermission && (failure is SecurityException || failure is FileNotFoundException) ->
                         chooseManualDocument(pending, uri)
                     else -> message = getString(R.string.console_manual_document_failed, pending.localPath)
@@ -326,7 +335,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("consoleInput", input)
         outState.putLong("pickerGeneration", pickerGeneration)
         outState.putBoolean("pickerOpen", pickerOpen)
-        outState.putString("pullPath", pendingPullPath)
+        outState.putString("pullInput", pendingPullInput)
         outState.putString("manualPushInput", pendingManualPush?.input)
         outState.putBoolean("dropAttachment", attachment?.fromDrop == true || dropPermission != null)
         // Drop grants belong to this Activity. Pending drops must be selected again
@@ -349,7 +358,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private data class ManualPushRequest(val input: String, val localPath: String, val remotePath: String,
-                                         val documentId: String, val generation: Long)
+                                         val documentId: String, val generation: Long, val targetSerial: String?)
 
     companion object {
         private const val STORAGE_DOCUMENTS_AUTHORITY = "com.android.externalstorage.documents"

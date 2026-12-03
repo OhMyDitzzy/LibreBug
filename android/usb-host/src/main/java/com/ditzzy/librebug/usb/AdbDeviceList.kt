@@ -32,7 +32,7 @@ internal fun formatAdbDevices(state: UsbUiState, access: Map<String, AdbUsbAcces
         append("List of devices attached\n")
         for (candidate in candidates.take(64)) {
             val permission = access[candidate.deviceName] ?: AdbUsbAccess(false)
-            val serial = permission.serial?.takeIf { permission.permitted }?.let(::deviceListToken)?.takeIf { it.isNotEmpty() }
+            val serial = permission.selectableSerial()
             val status = when {
                 !permission.permitted -> "no permissions"
                 candidate.key != state.selected?.key -> "detected"

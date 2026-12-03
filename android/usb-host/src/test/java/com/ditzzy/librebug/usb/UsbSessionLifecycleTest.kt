@@ -32,22 +32,51 @@ class UsbSessionLifecycleTest {
         UsbInterfaceSpec(7, 2, 0x83, 4, UsbProtocol.ADB))
     private fun lifecycle() = UsbSessionLifecycle().apply { devices(listOf(candidate)) }
 
+    @Test fun helpVersionAndTargetRejectionsPreserveSessionAndUseBoundedLocalHistory() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        assertTrue(lifecycle.recordLocalCommand("adb help", ADB_CONSOLE_HELP))
+        assertTrue(lifecycle.recordLocalCommand("adb --version", formatLibreBugVersion("1.0", 1)))
+        assertEquals(request, lifecycle.permissionRequest(request.generation, candidate.deviceName))
+        assertEquals(request.generation, lifecycle.currentGeneration())
+        assertFalse(lifecycle.recordLocalCommand("adb -s OTHER shell id", "pretend remote success"))
+        assertFalse(lifecycle.recordLocalCommand("adb unknown", "", "invalid"))
+        assertTrue(lifecycle.recordLocalCommand("adb -s OTHER shell id", "", "wrong target"))
+        val rejected = lifecycle.state.value.adbOperation!!
+        assertTrue(rejected.isLocal)
+        assertEquals(AdbOperationPhase.FAILED, rejected.phase)
+        assertFalse(rejected.exitCodeKnown)
+        assertEquals("wrong target", rejected.stderr)
+        assertTrue(lifecycle.recordLocalCommand("adb help", "x".repeat(40000), "y".repeat(5000)))
+        assertEquals(32768, lifecycle.state.value.adbOperation!!.stdout.length)
+        assertEquals(4096, lifecycle.state.value.adbOperation!!.stderr.length)
+        assertTrue(lifecycle.state.value.adbOperation!!.outputTruncated)
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val operation = lifecycle.beginAdbOperation(request.generation, "adb shell id")!!
+        assertTrue(operation > rejected.operationId)
+        assertFalse(lifecycle.recordLocalCommand("adb help", ADB_CONSOLE_HELP))
+        lifecycle.cancelAdbOperation(request.generation, operation)
+        assertFalse(lifecycle.recordLocalCommand("adb version", "version"))
+    }
+
     @Test fun deviceListingPreservesPermissionAndAuthorizationStateWithoutAConnection() {
         val lifecycle = lifecycle()
         val initialGeneration = lifecycle.currentGeneration()
-        assertFalse(lifecycle.recordDeviceList("adb shell id", "unexpected"))
-        assertTrue(lifecycle.recordDeviceList("adb devices", "List of devices attached\n\n"))
+        assertFalse(lifecycle.recordLocalCommand("adb shell id", "unexpected"))
+        assertTrue(lifecycle.recordLocalCommand("adb devices", "List of devices attached\n\n"))
         assertEquals(initialGeneration, lifecycle.currentGeneration())
         assertEquals(UsbPhase.IDLE, lifecycle.state.value.phase)
         assertNull(lifecycle.state.value.selected)
         val request = lifecycle.begin(candidate)!!
-        assertTrue(lifecycle.recordDeviceList("adb devices -l", "no permissions"))
+        assertTrue(lifecycle.recordLocalCommand("adb devices -l", "no permissions"))
         assertEquals(request, lifecycle.permissionRequest(request.generation, candidate.deviceName))
         assertEquals(UsbPhase.PERMISSION, lifecycle.state.value.phase)
         assertTrue(lifecycle.launch(request.generation))
         lifecycle.opened(request.generation)
         lifecycle.adbHandshake(request.generation, AdbHandshakePhase.AWAITING_AUTHORIZATION)
-        assertTrue(lifecycle.recordDeviceList("adb devices", "unauthorized"))
+        assertTrue(lifecycle.recordLocalCommand("adb devices", "unauthorized"))
         val result = lifecycle.state.value.adbOperation!!
         assertTrue(result.isLocal)
         assertFalse(result.exitCodeKnown)
@@ -65,18 +94,18 @@ class UsbSessionLifecycleTest {
         lifecycle.opened(request.generation)
         lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
         val transfer = lifecycle.beginAdbOperation(request.generation, "adb pull /file", AdbOperationKind.SYNC_PULL)!!
-        assertFalse(lifecycle.recordDeviceList("adb devices", "device"))
+        assertFalse(lifecycle.recordLocalCommand("adb devices", "device"))
         assertEquals(transfer, lifecycle.state.value.adbOperation!!.operationId)
         lifecycle.cancelAdbOperation(request.generation, transfer)
-        assertFalse(lifecycle.recordDeviceList("adb devices", "device"))
+        assertFalse(lifecycle.recordLocalCommand("adb devices", "device"))
         lifecycle.updateAdbOperation(request.generation, transfer, "", "", false, false, 0, false, AdbOperationPhase.CANCELLED)
-        assertTrue(lifecycle.recordDeviceList("adb devices", "device"))
+        assertTrue(lifecycle.recordLocalCommand("adb devices", "device"))
         val local = lifecycle.state.value.adbOperation!!
         assertTrue(local.operationId > transfer)
         lifecycle.updateAdbOperation(request.generation, transfer, "stale", "", false, false, 0, false, AdbOperationPhase.COMPLETE)
         assertEquals(local, lifecycle.state.value.adbOperation)
         assertEquals(listOf(transfer, local.operationId), lifecycle.state.value.adbHistory.map { it.operationId })
-        assertTrue(lifecycle.recordDeviceList("adb devices", "", "USB enumeration failed"))
+        assertTrue(lifecycle.recordLocalCommand("adb devices", "", "USB enumeration failed"))
         assertEquals(AdbOperationPhase.FAILED, lifecycle.state.value.adbOperation!!.phase)
         assertEquals("USB enumeration failed", lifecycle.state.value.adbOperation!!.stderr)
         assertEquals(AdbHandshakePhase.READY, lifecycle.state.value.adbHandshakePhase)

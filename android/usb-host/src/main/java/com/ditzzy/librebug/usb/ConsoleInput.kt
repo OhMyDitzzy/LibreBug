@@ -21,25 +21,44 @@
 package com.ditzzy.librebug.usb
 
 sealed interface ConsoleInput {
+    val targetSerial: String? get() = null
+    val isLocal: Boolean get() = this is Help || this is Version || this is Devices
+    data object Help : ConsoleInput
+    data object Version : ConsoleInput
     data class Devices(val longFormat: Boolean = false) : ConsoleInput
-    data class Execute(val input: String) : ConsoleInput
-    data class Push(val remotePath: String, val localPath: String? = null) : ConsoleInput
-    data class Pull(val remotePath: String) : ConsoleInput
+    data class Execute(val input: String, override val targetSerial: String? = null) : ConsoleInput
+    data class Push(val remotePath: String, val localPath: String? = null,
+                    override val targetSerial: String? = null) : ConsoleInput
+    data class Pull(val remotePath: String, override val targetSerial: String? = null) : ConsoleInput
 }
 
 // @file refers to the attached document, never to a filesystem path derived from its URI.
 fun parseConsoleInput(input: String): ConsoleInput? {
     if (input.length > 8192 || input.any { it == '\u0000' || it == '\n' || it == '\r' }) return null
-    if (parseAdbConsoleInput(input) != null) return ConsoleInput.Execute(input)
-    val args = consoleArguments(input) ?: return null
+    val host = consoleWord(input, 0)?.takeIf { it.value == "adb" } ?: return null
+    var command = consoleWord(input, host.end) ?: return null
+    var serial: String? = null
+    if (command.value == "-s") {
+        val selector = consoleWord(input, command.end)?.takeIf { validAdbSerial(it.value) } ?: return null
+        serial = selector.value
+        command = consoleWord(input, selector.end) ?: return null
+    }
+    if (command.value !in setOf("help", "--help", "version", "--version", "devices", "shell", "reboot", "push", "pull")) return null
+    // Only host words are tokenized here. The remote shell command retains its quoting and operators.
+    val remainder = input.substring(command.end).trimStart(' ', '\t')
+    val canonical = "adb ${command.value}" + if (remainder.isEmpty()) "" else " $remainder"
+    if (parseAdbConsoleInput(canonical) != null) return ConsoleInput.Execute(canonical, serial)
+    val args = consoleArguments(canonical) ?: return null
     return when {
-        args == listOf("adb", "devices") -> ConsoleInput.Devices()
-        args == listOf("adb", "devices", "-l") -> ConsoleInput.Devices(longFormat = true)
+        serial == null && args in listOf(listOf("adb", "help"), listOf("adb", "--help")) -> ConsoleInput.Help
+        serial == null && args in listOf(listOf("adb", "version"), listOf("adb", "--version")) -> ConsoleInput.Version
+        serial == null && args == listOf("adb", "devices") -> ConsoleInput.Devices()
+        serial == null && args == listOf("adb", "devices", "-l") -> ConsoleInput.Devices(longFormat = true)
         args.size == 4 && args.take(2) == listOf("adb", "push") && validAdbTransferPath(args[3]) &&
             (args[2] == "@file" || validManualSourcePath(args[2])) ->
-            ConsoleInput.Push(args[3], args[2].takeUnless { it == "@file" })
+            ConsoleInput.Push(args[3], args[2].takeUnless { it == "@file" }, serial)
         args.size == 3 && args.take(2) == listOf("adb", "pull") && validAdbTransferPath(args[2]) ->
-            ConsoleInput.Pull(args[2])
+            ConsoleInput.Pull(args[2], serial)
         else -> null
     }
 }
@@ -67,28 +86,42 @@ fun resolvePushDestination(remotePath: String, fileName: String): String? {
     return "$remotePath$fileName".takeIf(::validAdbTransferPath)
 }
 
-private fun consoleArguments(input: String): List<String>? {
-    val result = mutableListOf<String>()
+private data class ConsoleWord(val value: String, val end: Int)
+
+private fun consoleWord(input: String, start: Int): ConsoleWord? {
+    var index = start
+    while (index < input.length && input[index] in " \t") ++index
+    if (index == input.length) return null
     val word = StringBuilder()
     var quote: Char? = null
     var escaped = false
-    var started = false
-    for (c in input) {
+    while (index < input.length) {
+        val c = input[index]
         when {
-            escaped -> { word.append(c); escaped = false; started = true }
-            c == '\\' && quote != '\'' -> { escaped = true; started = true }
+            escaped -> { word.append(c); escaped = false }
+            c == '\\' && quote != '\'' -> escaped = true
             c == quote -> quote = null
             quote != null -> word.append(c)
-            c == '\'' || c == '"' -> { quote = c; started = true }
-            c == ' ' || c == '\t' -> if (started) {
-                result += word.toString(); word.clear(); started = false
-            }
-            else -> { word.append(c); started = true }
+            c == '\'' || c == '"' -> quote = c
+            c == ' ' || c == '\t' -> break
+            else -> word.append(c)
         }
-        if (result.size > 4) return null
+        ++index
     }
     if (quote != null || escaped) return null
-    if (started) result += word.toString()
+    return ConsoleWord(word.toString(), index)
+}
+
+private fun consoleArguments(input: String): List<String>? {
+    val result = mutableListOf<String>()
+    var index = 0
+    while (index < input.length) {
+        if (input.substring(index).all { it in " \t" }) break
+        val word = consoleWord(input, index) ?: return null
+        result += word.value
+        if (result.size > 4) return null
+        index = word.end
+    }
     return result
 }
 

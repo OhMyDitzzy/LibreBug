@@ -255,7 +255,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                             onDrop: (DragEvent) -> Boolean, active: Boolean, cancelling: Boolean,
                             compact: Boolean, onCancel: () -> Unit) {
     val focusManager = LocalFocusManager.current
-    val canRun = !active && (enabled || parseConsoleInput(input) is ConsoleInput.Devices)
+    val canRun = !active && (enabled || parseConsoleInput(input)?.isLocal == true)
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     var commandFocused by remember { mutableStateOf(false) }
@@ -280,7 +280,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Devices" to "adb devices", "Shell" to "adb shell id", "Push" to "adb push @file /sdcard/Download/file.bin",
+            listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell id", "Push" to "adb push @file /sdcard/Download/file.bin",
                 "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot").forEach { (label, command) ->
                 SuggestionChip(onClick = { onInput(command) }, label = { Text(label) }, enabled = !active && !preparing)
             }

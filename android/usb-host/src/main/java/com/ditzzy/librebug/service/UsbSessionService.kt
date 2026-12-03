@@ -47,6 +47,8 @@ import com.ditzzy.librebug.usb.AdbOperationPhase
 import com.ditzzy.librebug.usb.AdbConsoleCommand
 import com.ditzzy.librebug.usb.validAdbTransferPath
 import com.ditzzy.librebug.usb.parseAdbConsoleInput
+import com.ditzzy.librebug.usb.ConsoleInput
+import com.ditzzy.librebug.usb.parseConsoleInput
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbOpenRequest
 import com.ditzzy.librebug.usb.UsbProtocol
@@ -188,7 +190,7 @@ class UsbSessionService : Service() {
             if (uri?.scheme == "content" && path != null && validAdbTransferPath(path) &&
                 kind in listOf(AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL))
                 AdbConsoleCommand.Transfer(kind!!, uri, path) else null
-        } else input?.let(::parseAdbConsoleInput)
+        } else (input?.let(::parseConsoleInput) as? ConsoleInput.Execute)?.input?.let(::parseAdbConsoleInput)
         val current = lease
         if (destroyed || operationId <= 0 || command == null || token != openingToken || closing ||
             current == null || current.generation != token || !controller.isCurrent(token) ||

@@ -30,6 +30,7 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.ditzzy.librebug.service.UsbSessionService
@@ -121,20 +122,56 @@ class UsbHostController private constructor(private val context: Context) {
         }
     }
 
-    fun runAdbDevices(input: String): Boolean {
-        val request = parseConsoleInput(input) as? ConsoleInput.Devices ?: return false
+    @Suppress("DEPRECATION")
+    fun runLocalAdbCommand(input: String): Boolean {
+        val request = parseConsoleInput(input)?.takeIf { it.isLocal } ?: return false
         if (state.value.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return false
-        if (!state.value.hostSupported) return lifecycle.recordDeviceList(input, "", context.getString(R.string.usb_host_unavailable))
-        val devices = refreshDevices() ?: return lifecycle.recordDeviceList(input, "",
+        if (request == ConsoleInput.Help) return lifecycle.recordLocalCommand(input, ADB_CONSOLE_HELP)
+        if (request == ConsoleInput.Version) {
+            return try {
+                val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                lifecycle.recordLocalCommand(input, formatLibreBugVersion(info.versionName, code))
+            } catch (_: PackageManager.NameNotFoundException) {
+                lifecycle.recordLocalCommand(input, "", context.getString(R.string.usb_adb_version_unavailable))
+            }
+        }
+        if (request !is ConsoleInput.Devices) return false
+        if (!state.value.hostSupported) return lifecycle.recordLocalCommand(input, "", context.getString(R.string.usb_host_unavailable))
+        val devices = refreshDevices() ?: return lifecycle.recordLocalCommand(input, "",
             context.getString(R.string.usb_enumeration_failed))
         val snapshot = state.value
-        val names = snapshot.devices.filter { it.spec.protocol == UsbProtocol.ADB }.map { it.deviceName }.toSet()
-        val access = devices.filter { it.deviceName in names }.associate { device ->
+        return lifecycle.recordLocalCommand(input, formatAdbDevices(snapshot, usbAccess(devices), request.longFormat))
+    }
+
+    private fun usbAccess(devices: List<UsbDevice>): Map<String, AdbUsbAccess> {
+        val names = state.value.devices.filter { it.spec.protocol == UsbProtocol.ADB }.map { it.deviceName }.toSet()
+        return devices.filter { it.deviceName in names }.associate { device ->
             val permitted = try { manager.hasPermission(device) } catch (_: RuntimeException) { false }
             val serial = if (permitted) try { device.serialNumber } catch (_: RuntimeException) { null } else null
             device.deviceName to AdbUsbAccess(permitted, serial)
         }
-        return lifecycle.recordDeviceList(input, formatAdbDevices(snapshot, access, request.longFormat))
+    }
+
+    fun checkAdbTarget(input: String): Boolean {
+        val request = parseConsoleInput(input)?.takeUnless { it.isLocal } ?: return false
+        if (state.value.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return false
+        val devices = refreshDevices()
+        val error = if (devices == null) context.getString(R.string.usb_enumeration_failed) else {
+            // Serial access never requests permission. A selector cannot silently pick another session.
+            val access = if (request.targetSerial != null) usbAccess(devices) else emptyMap()
+            when (resolveAdbTargetError(state.value, access, request.targetSerial)) {
+                null -> null
+                AdbTargetError.NOT_READY -> context.getString(R.string.usb_adb_shell_not_ready)
+                AdbTargetError.SERIAL_UNAVAILABLE -> context.getString(R.string.usb_adb_serial_unavailable)
+                AdbTargetError.NOT_FOUND -> context.getString(R.string.usb_adb_serial_not_found)
+                AdbTargetError.DIFFERENT_TARGET -> context.getString(R.string.usb_adb_different_target)
+                AdbTargetError.AMBIGUOUS -> context.getString(R.string.usb_adb_serial_ambiguous)
+            }
+        }
+        if (error == null) return true
+        lifecycle.recordLocalCommand(input, "", error)
+        return false
     }
 
     fun connect(candidate: UsbCandidate) {
@@ -227,7 +264,8 @@ class UsbHostController private constructor(private val context: Context) {
     }
 
     fun runAdbCommand(input: String): Boolean {
-        val command = parseAdbConsoleInput(input) ?: return false
+        val request = parseConsoleInput(input) as? ConsoleInput.Execute ?: return false
+        val command = parseAdbConsoleInput(request.input) ?: return false
         return startAdbRequest(command, input)
     }
 
@@ -236,17 +274,20 @@ class UsbHostController private constructor(private val context: Context) {
     fun isValidTransferPath(path: String): Boolean = validAdbTransferPath(path)
 
     fun runAdbTransfer(kind: AdbOperationKind, uri: Uri, remotePath: String, generation: Long,
-                       displayName: String = "file", localPath: String? = null): Boolean {
+                       displayName: String = "file", localPath: String? = null, targetSerial: String? = null): Boolean {
         if (!lifecycle.isCurrent(generation) || !validAdbTransferPath(remotePath) || uri.scheme != "content") return false
         if (kind != AdbOperationKind.SYNC_PUSH && kind != AdbOperationKind.SYNC_PULL) return false
         if (localPath != null && (kind != AdbOperationKind.SYNC_PUSH || !validManualSourcePath(localPath))) return false
+        if (targetSerial != null && !validAdbSerial(targetSerial)) return false
+        val host = "adb" + (targetSerial?.let { " -s ${quoteConsoleArgument(it)}" } ?: "")
         val command = if (kind == AdbOperationKind.SYNC_PUSH)
-            "adb push ${localPath?.let(::quoteConsoleArgument) ?: "@file"}" else "adb pull"
+            "$host push ${localPath?.let(::quoteConsoleArgument) ?: "@file"}" else "$host pull"
         return startAdbRequest(AdbConsoleCommand.Transfer(kind, uri, remotePath, consoleDisplayName(displayName)),
             "$command ${quoteConsoleArgument(remotePath)}")
     }
 
     private fun startAdbRequest(command: AdbConsoleCommand, input: String): Boolean {
+        if (!checkAdbTarget(input)) return false
         val token = lifecycle.currentGeneration()
         val operationId = lifecycle.beginAdbOperation(token, input, command.kind,
             (command as? AdbConsoleCommand.Transfer)?.displayName,
