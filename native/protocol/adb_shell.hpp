@@ -38,6 +38,7 @@ enum class AdbShellServiceError { None, InvalidArgument, ServiceTooLong, Allocat
 bool adbBannerAdvertisesFeature(const std::uint8_t* banner, std::size_t size,
                                 std::string_view feature) noexcept;
 AdbShellProtocol selectAdbShellProtocol(bool peerSupportsShellV2) noexcept;
+// Empty command selects a shell_v2 PTY; command mode keeps legacy fallback.
 AdbShellServiceError makeAdbShellService(bool peerSupportsShellV2, std::string_view command,
                                          std::string* service) noexcept;
 

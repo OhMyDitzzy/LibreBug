@@ -126,7 +126,7 @@ class UsbSessionService : Service() {
     override fun onCreate() {
         super.onCreate()
         controller = UsbHostController.get(this)
-        controller.serviceCreated(::closeConnection) {
+        controller.serviceCreated(::closeConnection, ::writeShellInput, ::resizeShell) {
             synchronized(operationStartLock) {
                 lease?.takeIf { nativeStartedOperationId == activeOperationId && activeOperationId > 0 }?.let {
                     val snapshot = NativeUsbSession.adbOperationSnapshot(it.id, it.generation)
@@ -225,6 +225,34 @@ class UsbSessionService : Service() {
         }
     }
 
+    private fun shellLease(token: Long, operationId: Long): Lease? {
+        val current = lease ?: return null
+        val operation = controller.state.value.adbOperation ?: return null
+        return current.takeIf {
+            !destroyed && !closing && token == current.generation && controller.isCurrent(token) &&
+                activeOperationId == operationId && nativeStartedOperationId == operationId &&
+                cancelledOperationId != operationId && operation.operationId == operationId &&
+                operation.interactiveShell && operation.kind == AdbOperationKind.SHELL &&
+                operation.phase == AdbOperationPhase.RUNNING
+        }
+    }
+
+    private fun writeShellInput(token: Long, operationId: Long, data: ByteArray): Boolean =
+        synchronized(operationStartLock) {
+            val current = shellLease(token, operationId) ?: return@synchronized false
+            try { NativeUsbSession.writeAdbShellInput(current.id, token, data) == 0 }
+            catch (_: RuntimeException) { false }
+            catch (_: LinkageError) { false }
+        }
+
+    private fun resizeShell(token: Long, operationId: Long, rows: Int, columns: Int): Boolean =
+        synchronized(operationStartLock) {
+            val current = shellLease(token, operationId) ?: return@synchronized false
+            try { NativeUsbSession.resizeAdbShell(current.id, token, rows, columns) == 0 }
+            catch (_: RuntimeException) { false }
+            catch (_: LinkageError) { false }
+        }
+
     private fun runOperation(current: Lease, operationId: Long, command: AdbConsoleCommand) {
         if (destroyed || closing || !controller.isCurrent(current.generation)) return
         var prepared: ParcelFileDescriptor? = null
@@ -280,7 +308,9 @@ class UsbSessionService : Service() {
         }
         if (start != 0) {
             postOperationFailure(current.generation, operationId,
-                getString(R.string.usb_adb_shell_start_failed, start))
+                if (start == -12 && command is AdbConsoleCommand.Shell && command.command.isEmpty())
+                    getString(R.string.usb_adb_interactive_unsupported)
+                else getString(R.string.usb_adb_shell_start_failed, start))
             return
         }
 
@@ -296,6 +326,10 @@ class UsbSessionService : Service() {
         var lastDelivery = -1
         var lastObservation = -1
         var lastTransferBytes = -1L
+        val interactive = command is AdbConsoleCommand.Shell && command.command.isEmpty()
+        var lastStdout = byteArrayOf()
+        var lastStderr = byteArrayOf()
+        var lastExitKnown = false
         while (!destroyed && !closing && controller.isCurrent(current.generation)) {
             val snapshot = try {
                 NativeUsbSession.adbOperationSnapshot(current.id, current.generation)
@@ -334,7 +368,9 @@ class UsbSessionService : Service() {
             if (publishedSnapshot.status != lastStatus || publishedSnapshot.stdout.size != lastStdoutSize ||
                 publishedSnapshot.stderr.size != lastStderrSize || publishedSnapshot.outputTruncated != lastTruncated ||
                 publishedSnapshot.rebootDelivery.ordinal != lastDelivery || publishedSnapshot.rebootObservation.ordinal != lastObservation ||
-                publishedSnapshot.transferBytes != lastTransferBytes) {
+                publishedSnapshot.transferBytes != lastTransferBytes || interactive &&
+                    (!publishedSnapshot.stdout.contentEquals(lastStdout) || !publishedSnapshot.stderr.contentEquals(lastStderr) ||
+                        publishedSnapshot.exitCodeKnown != lastExitKnown)) {
                 postOperationSnapshot(current.generation, operationId, publishedSnapshot)
                 lastStatus = publishedSnapshot.status
                 lastStdoutSize = publishedSnapshot.stdout.size
@@ -343,6 +379,11 @@ class UsbSessionService : Service() {
                 lastDelivery = publishedSnapshot.rebootDelivery.ordinal
                 lastObservation = publishedSnapshot.rebootObservation.ordinal
                 lastTransferBytes = publishedSnapshot.transferBytes
+                if (interactive) {
+                    lastStdout = publishedSnapshot.stdout
+                    lastStderr = publishedSnapshot.stderr
+                    lastExitKnown = publishedSnapshot.exitCodeKnown
+                }
             }
             if (publishedSnapshot.status in listOf(NativeUsbSession.OPERATION_COMPLETE,
                     NativeUsbSession.OPERATION_FAILED, NativeUsbSession.OPERATION_CANCELLED)) return

@@ -89,6 +89,8 @@ public:
     bool submit(std::string command) noexcept;
     bool submit(AdbRebootTarget target) noexcept;
     bool submit(AdbOperationKind kind, UniqueFd file, std::string remotePath) noexcept;
+    bool writeShellInput(std::vector<std::uint8_t> data) noexcept;
+    bool resizeShell(int rows, int columns) noexcept;
     void cancel() noexcept;
     void join() noexcept;
     AdbServiceOperationSnapshot snapshot() const;
@@ -137,6 +139,10 @@ private:
     bool stopping_ = false;
     bool queued_ = false;
     bool cancelRequested_ = false;
+    bool interactiveShell_ = false;
+    std::vector<std::vector<std::uint8_t>> shellInput_;
+    std::size_t shellInputBytes_ = 0;
+    std::vector<std::uint8_t> shellResize_;
 };
 
 }

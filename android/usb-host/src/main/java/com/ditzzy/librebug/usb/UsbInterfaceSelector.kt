@@ -82,6 +82,7 @@ data class AdbConsoleOperation(
     val transferName: String? = null,
     val remotePath: String? = null,
     val isLocal: Boolean = false,
+    val interactiveShell: Boolean = false,
 )
 data class UsbUiState(
     val devices: List<UsbCandidate> = emptyList(),

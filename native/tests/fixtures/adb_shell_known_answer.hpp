@@ -34,5 +34,10 @@ inline constexpr std::array<std::uint8_t, 22> kShellV2Transcript{
     3, 1, 0, 0, 0, 7,
 };
 inline constexpr std::array<std::uint8_t, 5> kShellV2CloseStdin{4, 0, 0, 0, 0};
+inline constexpr std::array<std::uint8_t, 6> kShellV2Interrupt{0, 1, 0, 0, 0, 3};
+inline constexpr std::array<std::uint8_t, 6> kShellV2PtyEof{0, 1, 0, 0, 0, 4};
+inline constexpr std::array<std::uint8_t, 15> kShellV2InitialSize{
+    5, 10, 0, 0, 0, '2', '4', 'x', '8', '0', ',', '0', 'x', '0', 0,
+};
 
 }

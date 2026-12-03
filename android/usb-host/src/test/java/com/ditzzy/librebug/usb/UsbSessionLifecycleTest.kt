@@ -32,6 +32,37 @@ class UsbSessionLifecycleTest {
         UsbInterfaceSpec(7, 2, 0x83, 4, UsbProtocol.ADB))
     private fun lifecycle() = UsbSessionLifecycle().apply { devices(listOf(candidate)) }
 
+    @Test fun interactiveShellMetadataAndInputEligibilityFollowOperationLifetime() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        assertTrue(lifecycle.launch(request.generation))
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val id = lifecycle.beginAdbOperation(request.generation, "adb shell", interactiveShell = true)!!
+        assertFalse(canSendShellInput(lifecycle.state.value, id))
+        lifecycle.updateAdbOperation(request.generation, id, "prompt$ ", "", true, false, 0, false,
+            AdbOperationPhase.RUNNING)
+        assertTrue(canSendShellInput(lifecycle.state.value, id))
+        assertNull(lifecycle.beginAdbOperation(request.generation, "adb shell id"))
+        lifecycle.clearAdbHistory()
+        assertTrue(lifecycle.state.value.adbOperation!!.interactiveShell)
+        assertTrue(canSendShellInput(lifecycle.state.value, id))
+        lifecycle.cancelAdbOperation(request.generation, id)
+        assertFalse(canSendShellInput(lifecycle.state.value, id))
+        lifecycle.updateAdbOperation(request.generation, id, "prompt$ ", "", true, false, 0, false,
+            AdbOperationPhase.CANCELLED)
+        val next = lifecycle.beginAdbOperation(request.generation, "adb shell", interactiveShell = true)!!
+        lifecycle.updateAdbOperation(request.generation, next, "new prompt$ ", "", true, false, 0, false,
+            AdbOperationPhase.RUNNING)
+        lifecycle.updateAdbOperation(request.generation, id, "stale", "", true, true, 0, false,
+            AdbOperationPhase.COMPLETE)
+        assertEquals("new prompt$ ", lifecycle.state.value.adbOperation!!.stdout)
+        assertFalse(canSendShellInput(lifecycle.state.value, id))
+        assertTrue(canSendShellInput(lifecycle.state.value, next))
+        lifecycle.disconnect("detached", detached = true)
+        assertFalse(canSendShellInput(lifecycle.state.value, next))
+    }
+
     @Test fun helpVersionAndTargetRejectionsPreserveSessionAndUseBoundedLocalHistory() {
         val lifecycle = lifecycle()
         val request = lifecycle.begin(candidate)!!
@@ -261,6 +292,7 @@ class UsbSessionLifecycleTest {
     }
 
     @Test fun consoleParserOnlyAcceptsExplicitBoundedShellCommands() {
+        assertEquals("", parseAdbShellInput("adb shell"))
         assertEquals("id", parseAdbShellInput("adb shell id"))
         assertEquals("echo hi | cat", parseAdbShellInput("adb shell echo hi | cat"))
         assertNull(parseAdbShellInput("adb push file"))

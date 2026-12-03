@@ -96,7 +96,9 @@ void testFeatureAndServiceSelection() {
     CHECK(service == "shell,v2,raw:id");
     CHECK(librebug::makeAdbShellService(false, "id", &service) == AdbShellServiceError::None);
     CHECK(service == "shell:id");
-    CHECK(librebug::makeAdbShellService(true, "", &service) == AdbShellServiceError::InvalidArgument);
+    CHECK(librebug::makeAdbShellService(true, "", &service) == AdbShellServiceError::None);
+    CHECK(service == "shell,v2,TERM=dumb,pty:");
+    CHECK(librebug::makeAdbShellService(false, "", &service) == AdbShellServiceError::InvalidArgument);
     const std::string nulCommand("id\0echo", 7);
     CHECK(librebug::makeAdbShellService(true, nulCommand, &service) == AdbShellServiceError::InvalidArgument);
     const std::string maximumCommand(librebug::kAdbServiceNameLimit - 13, 'x');

@@ -122,7 +122,8 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     }
 
     fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL,
-                          transferName: String? = null, remotePath: String? = null): Long? {
+                          transferName: String? = null, remotePath: String? = null,
+                          interactiveShell: Boolean = false): Long? {
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
             state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
@@ -132,7 +133,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         val operationId = nextOperationId++
         uiState = state.value.copy(adbOperation = AdbConsoleOperation(
             operationId = operationId, input = input, phase = AdbOperationPhase.RUNNING, kind = kind,
-            transferName = transferName, remotePath = remotePath))
+            transferName = transferName, remotePath = remotePath, interactiveShell = interactiveShell))
         return operationId
     }
 

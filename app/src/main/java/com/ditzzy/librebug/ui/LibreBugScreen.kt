@@ -46,16 +46,21 @@ import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import com.ditzzy.librebug.R
 import com.ditzzy.librebug.nativebridge.AdbOperationKind
 import com.ditzzy.librebug.usb.*
@@ -75,6 +80,17 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
     val active = state.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)
     val ready = state.phase == UsbPhase.CONNECTED && state.selected?.spec?.protocol == UsbProtocol.ADB &&
         state.adbHandshakePhase == AdbHandshakePhase.READY
+    val shell = state.adbOperation?.takeIf { active && it.interactiveShell }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    val cell = rememberTextMeasurer().measure("M", style = MaterialTheme.typography.bodySmall).size
+    val padding = with(LocalDensity.current) { 32.dp.roundToPx() }
+    LaunchedEffect(shell?.operationId, shell?.shellV2, shell?.phase, ready, viewport, cell) {
+        if (shell != null && shell.shellV2 && ready && viewport.width > padding && viewport.height > padding) {
+            controller.resizeShell(shell.operationId,
+                ((viewport.height - padding) / cell.height.coerceAtLeast(1)).coerceIn(2, 256),
+                ((viewport.width - padding) / cell.width.coerceAtLeast(1)).coerceIn(10, 512))
+        }
+    }
     Surface(color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             val compact = maxHeight < 520.dp
@@ -108,9 +124,9 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
                         Text(stringResource(R.string.console_clear))
                     }
                 }
-                ConsoleHistory(state.adbHistory, Modifier.weight(1f).fillMaxWidth())
+                ConsoleHistory(state.adbHistory, Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it })
                 Spacer(Modifier.height(12.dp))
-                CommandComposer(input, onInput, attachment, preparing, message, ready && !active,
+                if (shell != null) ShellComposer(shell, controller, ready, compact) else CommandComposer(input, onInput, attachment, preparing, message, ready && !active,
                     onAttach, onRemoveAttachment, onRun, onDrop,
                     active, state.adbOperation?.phase == AdbOperationPhase.CANCELLING, compact,
                     onCancel = { controller.cancelAdbOperation() })
@@ -217,7 +233,7 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
             stringResource(R.string.console_finalizing)
         else if (transfer) stringResource(R.string.console_bytes_progress, operation.transferBytes,
             if (operation.transferLengthKnown) operation.transferLength.toString() else "?")
-        else stringResource(R.string.console_running)
+        else stringResource(if (operation.interactiveShell) R.string.console_shell_active else R.string.console_running)
     }
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -236,7 +252,8 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
                 when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
                     else -> MaterialTheme.colorScheme.onSurfaceVariant })
             operation.message?.takeIf { failed }?.let { ConsoleText(it, MaterialTheme.colorScheme.error) }
-            if (operation.outputTruncated) ConsoleText(stringResource(UsbR.string.usb_adb_shell_output_truncated),
+            if (operation.outputTruncated) ConsoleText(stringResource(if (operation.interactiveShell)
+                R.string.console_shell_output_tail else UsbR.string.usb_adb_shell_output_truncated),
                 MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -245,6 +262,74 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
 @Composable
 private fun ConsoleText(text: String, color: Color, weight: FontWeight = FontWeight.Normal) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = color, fontWeight = weight)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShellComposer(operation: AdbConsoleOperation, controller: UsbHostController, ready: Boolean, compact: Boolean) {
+    var line by remember(operation.operationId) { mutableStateOf("") }
+    var inputFailed by remember(operation.operationId) { mutableStateOf(false) }
+    val enabled = ready && operation.shellV2 && !operation.exitCodeKnown && operation.phase == AdbOperationPhase.RUNNING
+    val valid = encodeShellLine(line) != null
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
+    var imeWasVisible by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible) {
+        if (imeWasVisible && !imeVisible && focused) focusManager.clearFocus()
+        imeWasVisible = imeVisible
+    }
+    fun send() {
+        if (!enabled || !valid) return
+        inputFailed = !controller.sendShellLine(operation.operationId, line)
+        if (!inputFailed) line = ""
+    }
+    fun control(code: Int) {
+        if (!enabled) return
+        inputFailed = !controller.sendShellControl(operation.operationId, code)
+        if (!inputFailed && code == 3) line = ""
+    }
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = line,
+                onValueChange = { if (it.length <= 4095) { line = it; inputFailed = false } },
+                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent {
+                    if (it.type != KeyEventType.KeyDown) false else when {
+                        it.isCtrlPressed && it.key == Key.C -> { control(3); true }
+                        it.isCtrlPressed && it.key == Key.D -> { control(4); true }
+                        it.key == Key.Enter && !it.isShiftPressed && !it.isAltPressed && !it.isCtrlPressed -> { send(); true }
+                        else -> false
+                    }
+                },
+                enabled = enabled, singleLine = true,
+                textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+                label = { Text(stringResource(R.string.console_shell_input)) },
+                placeholder = { Text("cd /sdcard") }, isError = !valid,
+                trailingIcon = {
+                    IconButton(onClick = { send() }, enabled = enabled && valid) {
+                        Icon(painterResource(R.drawable.ic_send), stringResource(R.string.console_shell_send))
+                    }
+                },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false, imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }), shape = RoundedCornerShape(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { control(3) }, enabled = enabled) { Text("Ctrl-C") }
+                OutlinedButton(onClick = { control(4) }, enabled = enabled) { Text("Ctrl-D") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { controller.cancelAdbOperation() },
+                    enabled = operation.phase == AdbOperationPhase.RUNNING) {
+                    Text(stringResource(R.string.console_shell_close))
+                }
+            }
+            if (!compact) Text(stringResource(R.string.console_shell_hint),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (inputFailed || !valid) Text(stringResource(if (!valid) R.string.console_shell_input_limit
+                else R.string.console_shell_input_failed), color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelSmall)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -280,7 +365,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell id", "Push" to "adb push @file /sdcard/Download/file.bin",
+            listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell", "Push" to "adb push @file /sdcard/Download/file.bin",
                 "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot").forEach { (label, command) ->
                 SuggestionChip(onClick = { onInput(command) }, label = { Text(label) }, enabled = !active && !preparing)
             }

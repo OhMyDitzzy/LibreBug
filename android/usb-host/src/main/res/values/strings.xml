@@ -79,4 +79,5 @@
     <string name="usb_adb_sync_push">Push</string>
     <string name="usb_adb_sync_pull">Pull</string>
     <string name="usb_adb_sync_invalid_path">Enter a file path of at most 1018 UTF-8 bytes, without control characters or commas.</string>
+    <string name="usb_adb_interactive_unsupported">Interactive shell requires shell_v2 on the target. Use adb shell followed by a command on this device.</string>
 </resources>

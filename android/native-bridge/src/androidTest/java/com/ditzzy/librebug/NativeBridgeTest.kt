@@ -65,13 +65,23 @@ class NativeBridgeTest {
     }
     @Test fun rejectsStaleShellSessionsAndDecodesBoundedFailureStatus() {
         assertEquals(-5, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, "id".toByteArray()))
-        assertEquals(-2, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, byteArrayOf()))
+        assertEquals(-5, NativeBridge.startAdbShell(Long.MAX_VALUE, 1, byteArrayOf()))
         assertEquals(-5, NativeBridge.cancelAdbOperation(Long.MAX_VALUE, 1))
         val snapshot = NativeUsbSession.adbOperationSnapshot(Long.MAX_VALUE, 1)
         assertEquals(NativeUsbSession.OPERATION_FAILED, snapshot.status)
         assertFalse(snapshot.exitCodeKnown)
         assertTrue(snapshot.stdout.isEmpty())
         assertTrue(snapshot.stderr.isEmpty())
+    }
+
+    @Test fun shellInputAndResizeValidateBoundsAndRejectStaleSessions() {
+        assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf()))
+        assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, ByteArray(4097)))
+        assertEquals(-5, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf(3)))
+        assertEquals(-5, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf(4)))
+        assertEquals(-5, NativeBridge.resizeAdbShell(Long.MAX_VALUE, 1, 24, 80))
+        assertEquals(-2, NativeBridge.resizeAdbShell(Long.MAX_VALUE, 1, 0, 80))
+        assertEquals(-2, NativeBridge.resizeAdbShell(Long.MAX_VALUE, 1, 24, 513))
     }
 
     @Test fun rejectsInvalidRebootTargetsAndStaleSessions() {

@@ -29,7 +29,7 @@ internal val ADB_CONSOLE_HELP = """
       adb devices [-l]
 
     Target commands:
-      adb [-s SERIAL] shell <command>
+      adb [-s SERIAL] shell [command]
       adb [-s SERIAL] reboot [bootloader|recovery]
       adb [-s SERIAL] push <absolute local path or @file> <remote destination>
       adb [-s SERIAL] pull <remote source>
@@ -53,9 +53,17 @@ internal val ADB_CONSOLE_HELP = """
       adb -s SERIAL123 push @file /sdcard/Download/
       adb push /storage/emulated/0/command.txt /sdcard/
 
-    Shell currently runs one command. Cancel stops local waiting;
-    termination of the target process is not confirmed.
-    Interactive shell, Ctrl-C, compression and --sync are not available yet.
+    Shell:
+      adb shell opens a persistent line console (requires shell_v2).
+      Enter commands without the adb shell prefix; cd and variables persist.
+      Send submits one line, including an empty line. Input is at most 4095 UTF-8 bytes.
+      Ctrl-C sends the PTY interrupt character; Ctrl-D sends its EOF character.
+      Type exit to leave the shell. Close/Cancel stops local waiting;
+      termination of the target process is not confirmed.
+      The line console uses TERM=dumb and shows recent output. Full screen
+      terminal applications and cursor addressing are not supported.
+      adb shell <command> still runs one separate command with stdin closed.
+      Compression and --sync are not available yet.
 """.trimIndent() + "\n"
 
 internal fun formatLibreBugVersion(versionName: String?, versionCode: Long): String {

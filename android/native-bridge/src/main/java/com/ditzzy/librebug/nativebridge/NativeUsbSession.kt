@@ -79,6 +79,12 @@ object NativeUsbSession {
     fun startAdbShell(id: Long, generation: Long, command: String): Int =
         NativeBridge.startAdbShell(id, generation, command.toByteArray(Charsets.UTF_8))
 
+    fun writeAdbShellInput(id: Long, generation: Long, data: ByteArray): Int =
+        NativeBridge.writeAdbShellInput(id, generation, data)
+
+    fun resizeAdbShell(id: Long, generation: Long, rows: Int, columns: Int): Int =
+        NativeBridge.resizeAdbShell(id, generation, rows, columns)
+
     fun startAdbReboot(id: Long, generation: Long, target: AdbRebootTarget): Int =
         NativeBridge.startAdbReboot(id, generation, target.code)
 

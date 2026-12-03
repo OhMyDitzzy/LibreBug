@@ -24,6 +24,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConsoleInputTest {
+    @Test fun bareShellOpensInteractiveModeWithAnOptionalSelector() {
+        assertEquals(ConsoleInput.Execute("adb shell"), parseConsoleInput("adb shell"))
+        assertEquals(ConsoleInput.Execute("adb shell", "SERIAL"), parseConsoleInput("  adb -s SERIAL shell  "))
+        assertEquals("", (parseAdbConsoleInput("adb shell") as AdbConsoleCommand.Shell).command)
+        assertEquals("id", (parseAdbConsoleInput("adb shell id") as AdbConsoleCommand.Shell).command)
+        assertNull(parseConsoleInput("adb -s SERIAL shell\n"))
+    }
+
     @Test fun helpAndVersionAreStrictLocalCommandsWithAliases() {
         for (input in listOf("adb help", "adb --help", "  adb\t--help  ")) {
             assertEquals(ConsoleInput.Help, parseConsoleInput(input))
@@ -60,7 +68,7 @@ class ConsoleInputTest {
     @Test fun invalidSelectorsCannotFallBackToADefaultTarget() {
         for (input in listOf("adb -s", "adb -s SERIAL", "adb -s '' shell id", "adb -s -s SERIAL shell id",
                 "adb -s SERIAL -s OTHER shell id", "adb -sSERIAL shell id", "adb -d shell id", "adb -t 1 shell id",
-                "adb -s SERIAL shell", "adb -s SERIAL push @file /x extra", "adb push -s SERIAL @file /x",
+                "adb -s SERIAL push @file /x extra", "adb push -s SERIAL @file /x",
                 "adb -s SERIAL reboot fastboot", "adb -s 'broken shell id")) {
             assertNull(input, parseConsoleInput(input))
         }
@@ -96,7 +104,7 @@ class ConsoleInputTest {
                 "adb push @file", "adb push @file /x extra",
                 "adb pull /x /local/file", "adb pull \"unterminated", "adb pull /x\\", "adb pull ''",
                 "adb push @file /x | id", "adb pull /x\nadb reboot", "adb pull /x\u0000", "adb pull a,b",
-                "fastboot flash boot @file", "adb shell", "adb reboot fastboot")) {
+                "fastboot flash boot @file", "adb reboot fastboot")) {
             assertNull(input, parseConsoleInput(input))
         }
         assertNotNull(parseConsoleInput("adb pull " + "x".repeat(1018)))

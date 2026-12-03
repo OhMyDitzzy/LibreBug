@@ -53,6 +53,8 @@ class UsbHostController private constructor(private val context: Context) {
     private var permissionIntent: PendingIntent? = null
     private var closeSession: (() -> Unit)? = null
     private var operationSnapshot: (() -> Pair<Long, NativeAdbOperationSnapshot>?)? = null
+    private var shellInput: ((Long, Long, ByteArray) -> Boolean)? = null
+    private var shellResize: ((Long, Long, Int, Int) -> Boolean)? = null
 
     private val usbEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -291,7 +293,8 @@ class UsbHostController private constructor(private val context: Context) {
         val token = lifecycle.currentGeneration()
         val operationId = lifecycle.beginAdbOperation(token, input, command.kind,
             (command as? AdbConsoleCommand.Transfer)?.displayName,
-            (command as? AdbConsoleCommand.Transfer)?.remotePath) ?: return false
+            (command as? AdbConsoleCommand.Transfer)?.remotePath,
+            interactiveShell = command is AdbConsoleCommand.Shell && command.command.isEmpty()) ?: return false
         val intent = Intent(context, UsbSessionService::class.java)
             .setAction(UsbSessionService.ACTION_RUN_ADB_OPERATION)
             .putExtra(UsbSessionService.EXTRA_GENERATION, token)
@@ -318,6 +321,22 @@ class UsbHostController private constructor(private val context: Context) {
             }
             false
         }
+    }
+
+    fun sendShellLine(operationId: Long, line: String): Boolean =
+        encodeShellLine(line)?.let { sendShellBytes(operationId, it) } ?: false
+
+    fun sendShellControl(operationId: Long, control: Int): Boolean =
+        control in listOf(3, 4) && sendShellBytes(operationId, byteArrayOf(control.toByte()))
+
+    private fun sendShellBytes(operationId: Long, bytes: ByteArray): Boolean {
+        if (!canSendShellInput(state.value, operationId)) return false
+        return shellInput?.invoke(lifecycle.currentGeneration(), operationId, bytes) == true
+    }
+
+    fun resizeShell(operationId: Long, rows: Int, columns: Int): Boolean {
+        if (!canSendShellInput(state.value, operationId) || rows !in 1..512 || columns !in 1..512) return false
+        return shellResize?.invoke(lifecycle.currentGeneration(), operationId, rows, columns) == true
     }
 
     fun cancelAdbOperation(): Boolean {
@@ -385,7 +404,8 @@ class UsbHostController private constructor(private val context: Context) {
             }
         } else message
         lifecycle.updateAdbOperation(token, operationId,
-            String(snapshot.stdout, Charsets.UTF_8), String(snapshot.stderr, Charsets.UTF_8),
+            if (current.interactiveShell) renderShellTranscript(snapshot.stdout) else String(snapshot.stdout, Charsets.UTF_8),
+            if (current.interactiveShell) renderShellTranscript(snapshot.stderr) else String(snapshot.stderr, Charsets.UTF_8),
             snapshot.shellV2, snapshot.exitCodeKnown, snapshot.exitCode,
             snapshot.outputTruncated, phase, operationMessage, snapshot.rebootDelivery, snapshot.rebootObservation,
             rebootFailureObserved = snapshot.error != 0,
@@ -425,12 +445,19 @@ class UsbHostController private constructor(private val context: Context) {
         permissionIntent?.cancel()
         permissionIntent = null
     }
-    internal fun serviceCreated(close: () -> Unit, snapshot: () -> Pair<Long, NativeAdbOperationSnapshot>?) {
+    internal fun serviceCreated(close: () -> Unit,
+                                input: (Long, Long, ByteArray) -> Boolean,
+                                resize: (Long, Long, Int, Int) -> Boolean,
+                                snapshot: () -> Pair<Long, NativeAdbOperationSnapshot>?) {
         closeSession = close
+        shellInput = input
+        shellResize = resize
         operationSnapshot = snapshot
     }
     internal fun serviceDestroyed(token: Long) {
         closeSession = null
+        shellInput = null
+        shellResize = null
         operationSnapshot = null
         lifecycle.serviceDestroyed(token, context.getString(R.string.usb_service_stopped))
     }
@@ -452,6 +479,7 @@ private const val MAX_ADB_SHELL_COMMAND_BYTES = 4095 - 13
 
 internal fun parseAdbShellInput(input: String): String? {
     if (input.length > 8192 || input.any { it == '\u0000' || it == '\n' || it == '\r' }) return null
+    if (input == "adb shell") return ""
     val command = input.removePrefix("adb shell ").takeIf { input.startsWith("adb shell ") }?.trim()
     return command?.takeIf { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= MAX_ADB_SHELL_COMMAND_BYTES }
 }

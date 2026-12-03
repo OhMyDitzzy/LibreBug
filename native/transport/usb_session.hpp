@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct libusb_config_descriptor;
 
@@ -76,6 +77,8 @@ public:
     void cancelAdbHandshake() noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
     int startAdbShell(std::string command) noexcept;
+    int writeAdbShellInput(std::vector<std::uint8_t> data) noexcept;
+    int resizeAdbShell(int rows, int columns) noexcept;
     int startAdbReboot(AdbRebootTarget target) noexcept;
     int startAdbSync(AdbOperationKind kind, int borrowedFd, std::string remotePath) noexcept;
     void cancelAdbOperation() noexcept;
@@ -108,6 +111,8 @@ public:
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot(std::int64_t id,
                                                      std::int64_t generation) const noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
+    int writeAdbShellInput(std::int64_t id, std::int64_t generation, std::vector<std::uint8_t> data) noexcept;
+    int resizeAdbShell(std::int64_t id, std::int64_t generation, int rows, int columns) noexcept;
     int startAdbReboot(std::int64_t id, std::int64_t generation, AdbRebootTarget target) noexcept;
     int startAdbSync(std::int64_t id, std::int64_t generation, AdbOperationKind kind,
                      int borrowedFd, std::string remotePath) noexcept;

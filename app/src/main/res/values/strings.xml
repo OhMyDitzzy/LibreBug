@@ -41,4 +41,12 @@
     <string name="console_command_changed">The command changed while preparing the file. Run it again.</string>
     <string name="console_interface">Interface %1$d · Alt %2$d</string>
     <string name="console_drop_reattach">Reattach the dropped file to continue.</string>
+    <string name="console_shell_active">Shell session active</string>
+    <string name="console_shell_input">Shell input</string>
+    <string name="console_shell_send">Send</string>
+    <string name="console_shell_close">Close</string>
+    <string name="console_shell_hint">Ctrl-C interrupts. Type exit to leave.</string>
+    <string name="console_shell_output_tail">[i] Showing recent output; older output was discarded.</string>
+    <string name="console_shell_input_limit">Enter one line of at most 4095 UTF-8 bytes, without control characters.</string>
+    <string name="console_shell_input_failed">Input was not queued. Check the session and try again.</string>
 </resources>

@@ -115,13 +115,17 @@ AdbShellProtocol selectAdbShellProtocol(bool peerSupportsShellV2) noexcept {
 
 AdbShellServiceError makeAdbShellService(bool peerSupportsShellV2, std::string_view command,
                                          std::string* service) noexcept {
-    if (service == nullptr || command.empty() || command.find('\0') != std::string_view::npos) {
+    if (service == nullptr || (!peerSupportsShellV2 && command.empty()) ||
+        command.find('\0') != std::string_view::npos) {
         return AdbShellServiceError::InvalidArgument;
     }
     service->clear();
     const auto protocol = selectAdbShellProtocol(peerSupportsShellV2);
+    // A bare shell needs the PTY's line discipline for Ctrl-C and Ctrl-D.
     const std::string_view prefix = protocol == AdbShellProtocol::V2
-        ? std::string_view("shell,v2,raw:") : std::string_view("shell:");
+        ? (command.empty() ? std::string_view("shell,v2,TERM=dumb,pty:")
+                           : std::string_view("shell,v2,raw:"))
+        : std::string_view("shell:");
     if (command.size() > kAdbServiceNameLimit - prefix.size()) {
         return AdbShellServiceError::ServiceTooLong;
     }

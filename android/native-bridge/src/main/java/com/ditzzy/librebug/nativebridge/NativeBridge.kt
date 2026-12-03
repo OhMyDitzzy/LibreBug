@@ -56,6 +56,12 @@ internal object NativeBridge {
     fun startAdbShell(id: Long, generation: Long, command: ByteArray): Int =
         nativeStartAdbShell(id, generation, command)
 
+    fun writeAdbShellInput(id: Long, generation: Long, data: ByteArray): Int =
+        nativeWriteAdbShellInput(id, generation, data)
+
+    fun resizeAdbShell(id: Long, generation: Long, rows: Int, columns: Int): Int =
+        nativeResizeAdbShell(id, generation, rows, columns)
+
     fun startAdbReboot(id: Long, generation: Long, target: Int): Int =
         nativeStartAdbReboot(id, generation, target)
 
@@ -77,6 +83,8 @@ internal object NativeBridge {
     private external fun nativeAdbHandshakeStatus(id: Long, generation: Long): Int
     private external fun nativeAdbHandshakeFailureDetails(id: Long, generation: Long): String
     private external fun nativeStartAdbShell(id: Long, generation: Long, command: ByteArray): Int
+    private external fun nativeWriteAdbShellInput(id: Long, generation: Long, data: ByteArray): Int
+    private external fun nativeResizeAdbShell(id: Long, generation: Long, rows: Int, columns: Int): Int
     private external fun nativeStartAdbReboot(id: Long, generation: Long, target: Int): Int
     private external fun nativeStartAdbSync(id: Long, generation: Long, kind: Int, fd: Int, remotePath: String): Int
     private external fun nativeCancelAdbOperation(id: Long, generation: Long): Int

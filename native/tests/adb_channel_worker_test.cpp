@@ -682,6 +682,196 @@ void waitForLocalClose(Fixture& fixture, std::uint32_t localId) {
     });
 }
 
+std::uint32_t waitForShellOpen(Fixture& fixture, std::uint32_t previous = 0) {
+    std::uint32_t id = 0;
+    waitUntil([&] {
+        for (const auto& packet : fixture.pipe->packets()) {
+            if (packet.header.command == AdbCommand::Open && packet.header.arg0 > previous) {
+                id = packet.header.arg0;
+                const std::string service(packet.payload.begin(), packet.payload.end() - 1);
+                CHECK(service == "shell,v2,TERM=dumb,pty:");
+            }
+        }
+        return id != 0;
+    });
+    return id;
+}
+
+AdbPacket waitForShellWrite(Fixture& fixture, std::uint32_t id, std::size_t index) {
+    std::optional<AdbPacket> found;
+    waitUntil([&] {
+        std::size_t count = 0;
+        for (const auto& packet : fixture.pipe->packets()) {
+            if (packet.header.command == AdbCommand::Write && packet.header.arg0 == id && count++ == index) {
+                found = packet;
+                return true;
+            }
+        }
+        return false;
+    });
+    return *found;
+}
+
+void expectShellInput(Fixture& fixture, std::uint32_t id, std::size_t& writeIndex,
+                      const std::vector<std::uint8_t>& expected) {
+    std::vector<std::uint8_t> received;
+    while (received.size() < expected.size()) {
+        const auto packet = waitForShellWrite(fixture, id, writeIndex++);
+        CHECK(!packet.payload.empty() && packet.payload.size() <= 64);
+        received.insert(received.end(), packet.payload.begin(), packet.payload.end());
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+    }
+    CHECK(received == expected);
+}
+
+void sendShellOutput(Fixture& fixture, std::uint32_t id, const std::vector<std::uint8_t>& frame) {
+    const auto ackCount = [&] {
+        const auto packets = fixture.pipe->packets();
+        return std::count_if(packets.begin(), packets.end(), [id](const AdbPacket& packet) {
+            return packet.header.command == AdbCommand::Okay && packet.header.arg0 == id;
+        });
+    };
+    for (std::size_t offset = 0; offset < frame.size();) {
+        const auto count = std::min<std::size_t>(64, frame.size() - offset);
+        const auto before = ackCount();
+        fixture.pipe->inject(peer(AdbCommand::Write, 90, id,
+            std::vector<std::uint8_t>(frame.begin() + offset, frame.begin() + offset + count)));
+        waitUntil([&] { return ackCount() > before; });
+        offset += count;
+    }
+}
+
+void testInteractiveShellDuplexTailExitAndReuse() {
+    Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+    AdbServiceOperation operation(fixture.worker, "", true, 300ms, 16);
+    CHECK(operation.start());
+    auto id = waitForShellOpen(fixture);
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+    std::size_t writeIndex = 0;
+    expectShellInput(fixture, id, writeIndex, {test::kShellV2InitialSize.begin(), test::kShellV2InitialSize.end()});
+    waitUntil([&] { return !fixture.worker.channelSnapshot(id)->writePending; });
+    std::this_thread::sleep_for(400ms);
+    CHECK(operation.snapshot().status == AdbServiceOperationStatus::Running);
+    CHECK(!operation.snapshot().exitCodeKnown);
+    const auto idlePackets = fixture.pipe->packets();
+    CHECK(std::count_if(idlePackets.begin(), idlePackets.end(), [id](const AdbPacket& packet) {
+        return packet.header.command == AdbCommand::Write && packet.header.arg0 == id;
+    }) == 1);
+    CHECK(operation.writeShellInput({'c','d',' ','/','s','d','c','a','r','d','\n'}));
+    expectShellInput(fixture, id, writeIndex, {0,11,0,0,0,'c','d',' ','/','s','d','c','a','r','d','\n'});
+    CHECK(operation.writeShellInput({'p','w','d','\n'}));
+    expectShellInput(fixture, id, writeIndex, {0,4,0,0,0,'p','w','d','\n'});
+    sendShellOutput(fixture, id, shellFrame(1, std::vector<std::uint8_t>(100, 'x')));
+    waitUntil([&] { return operation.snapshot().outputTruncated; });
+    CHECK(operation.snapshot().stdoutBytes == std::vector<std::uint8_t>(16, 'x'));
+    CHECK(operation.writeShellInput({3}));
+    sendShellOutput(fixture, id, shellFrame(1, {'l','o','g','\n'}));
+    expectShellInput(fixture, id, writeIndex, {test::kShellV2Interrupt.begin(), test::kShellV2Interrupt.end()});
+    sendShellOutput(fixture, id, shellFrame(1, {'p','r','o','m','p','t','$',' '}));
+    waitUntil([&] {
+        const auto output = operation.snapshot().stdoutBytes;
+        return output == std::vector<std::uint8_t>({'x','x','x','x','l','o','g','\n','p','r','o','m','p','t','$',' '});
+    });
+    CHECK(operation.snapshot().status == AdbServiceOperationStatus::Running);
+    const auto activePackets = fixture.pipe->packets();
+    CHECK(std::count_if(activePackets.begin(), activePackets.end(), [](const AdbPacket& packet) {
+        return packet.header.command == AdbCommand::Open;
+    }) == 1);
+    CHECK(operation.writeShellInput({4}));
+    expectShellInput(fixture, id, writeIndex, {test::kShellV2PtyEof.begin(), test::kShellV2PtyEof.end()});
+    sendShellOutput(fixture, id, shellFrame(3, {7}));
+    waitUntil([&] { return operation.snapshot().exitCodeKnown; });
+    CHECK(!operation.writeShellInput({3}));
+    fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+    waitUntil([&] { return operation.snapshot().status == AdbServiceOperationStatus::Complete; });
+    CHECK(operation.snapshot().exitCode == 7);
+    CHECK(operation.submit("id"));
+    CHECK(!operation.writeShellInput({3}));
+    CHECK(!operation.resizeShell(20, 80));
+    std::uint32_t nextId = 0;
+    waitUntil([&] {
+        for (const auto& packet : fixture.pipe->packets())
+            if (packet.header.command == AdbCommand::Open && packet.header.arg0 > id) nextId = packet.header.arg0;
+        return nextId != 0;
+    });
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, nextId));
+    writeIndex = 0;
+    expectShellInput(fixture, nextId, writeIndex, {test::kShellV2CloseStdin.begin(), test::kShellV2CloseStdin.end()});
+    sendShellOutput(fixture, nextId, shellFrame(3, {0}));
+    fixture.pipe->inject(peer(AdbCommand::Close, 90, nextId));
+    waitUntil([&] { return operation.snapshot().status == AdbServiceOperationStatus::Complete; });
+    CHECK(!operation.snapshot().outputTruncated && operation.snapshot().stdoutBytes.empty());
+    operation.join();
+}
+
+void testInteractiveShellQueueBoundsResizeAndCancelWithoutReplay() {
+    for (const bool large : {false, true}) {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        AdbServiceOperation operation(fixture.worker, "", true, 1s, 16);
+        CHECK(operation.start());
+        auto id = waitForShellOpen(fixture);
+        const auto bytes = std::vector<std::uint8_t>(large ? 4096 : 1, 'a');
+        const int count = large ? 3 : 32;
+        for (int i = 0; i < count; ++i) CHECK(operation.writeShellInput(bytes));
+        CHECK(!operation.writeShellInput(bytes));
+        CHECK(!operation.writeShellInput({}));
+        CHECK(!operation.writeShellInput(std::vector<std::uint8_t>(4097, 'x')));
+        CHECK(!operation.resizeShell(0, 80));
+        CHECK(!operation.resizeShell(24, 513));
+        for (int rows = 1; rows <= 99; ++rows) CHECK(operation.resizeShell(rows, 120));
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        std::size_t writeIndex = 0;
+        expectShellInput(fixture, id, writeIndex, {test::kShellV2InitialSize.begin(), test::kShellV2InitialSize.end()});
+        expectShellInput(fixture, id, writeIndex, {5,11,0,0,0,'9','9','x','1','2','0',',','0','x','0',0});
+        for (int i = 0; i < count; ++i) expectShellInput(fixture, id, writeIndex, shellFrame(0, bytes));
+        CHECK(operation.writeShellInput({'s','t','a','l','e'}));
+        operation.cancel();
+        CHECK(!operation.writeShellInput({3}));
+        waitForLocalClose(fixture, id);
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        waitUntil([&] { return operation.snapshot().status == AdbServiceOperationStatus::Cancelled; });
+        CHECK(operation.submit(""));
+        id = waitForShellOpen(fixture, id);
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        writeIndex = 0;
+        expectShellInput(fixture, id, writeIndex, {test::kShellV2InitialSize.begin(), test::kShellV2InitialSize.end()});
+        CHECK(operation.writeShellInput({'i','d','\n'}));
+        expectShellInput(fixture, id, writeIndex, {0,3,0,0,0,'i','d','\n'});
+        sendShellOutput(fixture, id, shellFrame(3, {0}));
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        waitUntil([&] { return operation.snapshot().status == AdbServiceOperationStatus::Complete; });
+        operation.join();
+    }
+}
+
+void testInteractiveShellMissingAckDetachAndLegacyRejection() {
+    for (const bool detached : {false, true}) {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        AdbServiceOperation operation(fixture.worker, "", true, 300ms);
+        CHECK(operation.start());
+        const auto id = waitForShellOpen(fixture);
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, id));
+        const auto write = waitForShellWrite(fixture, id, 0);
+        CHECK(write.payload.front() == 5);
+        if (detached) {
+            std::lock_guard<std::mutex> lock(fixture.pipe->mutex);
+            fixture.pipe->readFailure = std::make_pair(AdbIoStatus::Detached, std::size_t{0});
+            fixture.pipe->changed.notify_all();
+        } else {
+            waitForLocalClose(fixture, id);
+            fixture.pipe->inject(peer(AdbCommand::Close, 90, id));
+        }
+        waitUntil([&] { return operation.snapshot().status == AdbServiceOperationStatus::Failed; });
+        CHECK(operation.snapshot().error == (detached ? AdbServiceOperationError::StreamFailure : AdbServiceOperationError::Timeout));
+        CHECK(!operation.writeShellInput({3}));
+        operation.join();
+    }
+    Fixture legacy(2s);
+    AdbServiceOperation unsupported(legacy.worker, "", false);
+    CHECK(!unsupported.start());
+    CHECK(unsupported.snapshot().error == AdbServiceOperationError::InvalidArgument);
+}
+
 void testShellTerminalFramesAndFailures() {
     // Final output can be queued before the service worker observes OPEN's OKAY.
     for (const bool v2 : {false, true}) {
@@ -1305,6 +1495,38 @@ void testRegistryRebootGenerationAndActiveTeardown() {
     CHECK(fcntl(borrowed.get(), F_GETFD) >= 0);
 }
 
+void testRegistryInteractiveShellSessionGuardsAndLegacySupport() {
+    for (const bool v2 : {false, true}) {
+        RegistryBackend backend;
+        UsbSessionRegistry registry(backend);
+        UniqueFd borrowed(::open("/dev/null", O_RDONLY | O_CLOEXEC));
+        const auto id = registry.open(borrowed.get(), {0, 0, 0x81, 2, 1}, 14);
+        CHECK(id > 0);
+        const std::string banner = v2 ? "device::features=shell_v2" : "device::";
+        backend.pipe->inject(peer(AdbCommand::Connect, kAdbProtocolVersion, 64,
+            std::vector<std::uint8_t>(banner.begin(), banner.end())));
+        CHECK(registry.startAdbHandshake(id, 14, std::make_unique<UnusedIdentity>()) == 0);
+        waitUntil([&] { return registry.adbHandshakeSnapshot(id, 14).status == AdbHandshakeWorkerStatus::Ready; });
+        CHECK(registry.startAdbShell(id, 13, "") == LIBUSB_ERROR_NOT_FOUND);
+        CHECK(registry.startAdbShell(id, 14, "") == (v2 ? LIBUSB_SUCCESS : LIBUSB_ERROR_NOT_SUPPORTED));
+        CHECK(registry.writeAdbShellInput(id, 13, {3}) == LIBUSB_ERROR_NOT_FOUND);
+        CHECK(registry.resizeAdbShell(id, 13, 20, 80) == LIBUSB_ERROR_NOT_FOUND);
+        if (v2) {
+            CHECK(registry.writeAdbShellInput(id, 14, {3}) == 0);
+            CHECK(registry.resizeAdbShell(id, 14, 20, 80) == 0);
+            CHECK(registry.writeAdbShellInput(id, 14, {}) == LIBUSB_ERROR_INVALID_PARAM);
+            CHECK(registry.resizeAdbShell(id, 14, 20, 513) == LIBUSB_ERROR_INVALID_PARAM);
+        } else {
+            CHECK(registry.startAdbShell(id, 14, "id") == 0);
+            CHECK(registry.writeAdbShellInput(id, 14, {3}) == LIBUSB_ERROR_BUSY);
+        }
+        CHECK(registry.close(id, 14) == 0);
+        CHECK(registry.writeAdbShellInput(id, 14, {3}) == LIBUSB_ERROR_NOT_FOUND);
+        CHECK(registry.resizeAdbShell(id, 14, 20, 80) == LIBUSB_ERROR_NOT_FOUND);
+        CHECK(fcntl(borrowed.get(), F_GETFD) >= 0);
+    }
+}
+
 void testRegistryShellGenerationAndActiveTeardown() {
     SessionBackend backend;
     UsbSessionRegistry registry(backend);
@@ -1319,10 +1541,14 @@ void testRegistryShellGenerationAndActiveTeardown() {
     CHECK(registry.startAdbHandshake(id, 9, std::make_unique<UnusedIdentity>()) == 0);
     waitUntil([&] { return registry.adbHandshakeSnapshot(id, 9).status == AdbHandshakeWorkerStatus::Ready; });
     CHECK(registry.adbHandshakeSnapshot(id, 9).peerSupportsShellV2);
-    CHECK(registry.startAdbShell(id, 9, "") == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startAdbShell(id, 9, std::string("bad\0command", 11)) == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startAdbShell(id, 9, "id") == 0);
     backend.pipe->waitPackets(2);
     CHECK(registry.startAdbShell(id, 9, "id") == LIBUSB_ERROR_BUSY);
+    CHECK(registry.writeAdbShellInput(id, 8, {3}) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.resizeAdbShell(id, 8, 24, 80) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.writeAdbShellInput(id, 9, {3}) == LIBUSB_ERROR_BUSY);
+    CHECK(registry.resizeAdbShell(id, 9, 24, 80) == LIBUSB_ERROR_BUSY);
     CHECK(registry.cancelAdbOperation(id, 8) == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.adbOperationSnapshot(id, 8).status == AdbServiceOperationStatus::Failed);
     CHECK(registry.adbOperationSnapshot(id, 9).status == AdbServiceOperationStatus::Running);
@@ -1335,6 +1561,11 @@ void testRegistryShellGenerationAndActiveTeardown() {
 }
 
 int main() {
+    std::cout << "Running interactive shell duplex, queue, resize, exit, cancel and detach tests" << std::endl;
+    testInteractiveShellDuplexTailExitAndReuse();
+    testInteractiveShellQueueBoundsResizeAndCancelWithoutReplay();
+    testInteractiveShellMissingAckDetachAndLegacyRejection();
+    testRegistryInteractiveShellSessionGuardsAndLegacySupport();
     std::cout << "Running sync fragmentation, final status, failure, pipe, and large-length tests" << std::endl;
     testSyncLargeFragmentedPullAndMissingFinalStatus();
     testSyncRejectsFailureMalformedAndTruncatedResponses();

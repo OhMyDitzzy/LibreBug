@@ -97,12 +97,14 @@ AdbServiceOperation::AdbServiceOperation(AdbHandshakeWorker& worker, std::string
     : worker_(worker), command_(std::move(command)), shellV2_(shellV2), timeout_(timeout),
       outputLimit_(outputLimit) {
     snapshot_.shellV2 = shellV2_;
+    interactiveShell_ = command_.empty();
 }
 
 AdbServiceOperation::AdbServiceOperation(AdbHandshakeWorker& worker, AdbRebootTarget target,
                                          std::chrono::milliseconds timeout, bool shellV2) noexcept
     : AdbServiceOperation(worker, std::string{}, shellV2, timeout) {
     kind_ = AdbOperationKind::Reboot;
+    interactiveShell_ = false;
     rebootTarget_ = target;
     snapshot_.kind = kind_;
     snapshot_.shellV2 = false;
@@ -114,6 +116,7 @@ AdbServiceOperation::AdbServiceOperation(AdbHandshakeWorker& worker, AdbOperatio
                                          std::chrono::milliseconds timeout) noexcept
     : AdbServiceOperation(worker, std::string{}, shellV2, timeout) {
     kind_ = kind;
+    interactiveShell_ = false;
     transferFd_ = std::move(file);
     transferPath_ = std::move(remotePath);
     snapshot_.kind = kind;
@@ -125,7 +128,7 @@ AdbServiceOperation::~AdbServiceOperation() { cancel(); join(); }
 bool AdbServiceOperation::start() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     if (started_) { return false; }
-    if (stopping_ || (kind_ == AdbOperationKind::Shell && command_.empty()) ||
+    if (stopping_ || (kind_ == AdbOperationKind::Shell && command_.empty() && !shellV2_) ||
         (kind_ == AdbOperationKind::Reboot && adbRebootService(rebootTarget_) == nullptr) ||
         ((kind_ == AdbOperationKind::SyncPush || kind_ == AdbOperationKind::SyncPull) &&
             (transferFd_.get() < 0 || transferPath_.empty())) || timeout_.count() <= 0 ||
@@ -150,11 +153,16 @@ bool AdbServiceOperation::start() noexcept {
 
 bool AdbServiceOperation::submit(std::string command) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!started_ || stopping_ || queued_ || snapshot_.status == AdbServiceOperationStatus::Running) {
+    if ((!shellV2_ && command.empty()) || !started_ || stopping_ || queued_ ||
+        snapshot_.status == AdbServiceOperationStatus::Running) {
         return false;
     }
     kind_ = AdbOperationKind::Shell;
     command_ = std::move(command);
+    interactiveShell_ = command_.empty();
+    shellInput_.clear();
+    shellInputBytes_ = 0;
+    shellResize_.clear();
     timeout_ = std::chrono::minutes(5);
     snapshot_ = AdbServiceOperationSnapshot{};
     snapshot_.shellV2 = shellV2_;
@@ -170,6 +178,7 @@ bool AdbServiceOperation::submit(AdbRebootTarget target) noexcept {
     if (!started_ || stopping_ || queued_ || snapshot_.status == AdbServiceOperationStatus::Running ||
         adbRebootService(target) == nullptr) { return false; }
     kind_ = AdbOperationKind::Reboot;
+    interactiveShell_ = false;
     rebootTarget_ = target;
     timeout_ = std::chrono::minutes(5);
     snapshot_ = AdbServiceOperationSnapshot{};
@@ -188,6 +197,7 @@ bool AdbServiceOperation::submit(AdbOperationKind kind, UniqueFd file, std::stri
         file.get() < 0 || remotePath.empty() || !started_ || stopping_ || queued_ ||
         snapshot_.status == AdbServiceOperationStatus::Running) { return false; }
     kind_ = kind;
+    interactiveShell_ = false;
     transferFd_ = std::move(file);
     transferPath_ = std::move(remotePath);
     timeout_ = std::chrono::minutes(30);
@@ -201,6 +211,43 @@ bool AdbServiceOperation::submit(AdbOperationKind kind, UniqueFd file, std::stri
     queued_ = true;
     changed_.notify_all();
     return true;
+}
+
+bool AdbServiceOperation::writeShellInput(std::vector<std::uint8_t> data) noexcept {
+    if (data.empty() || data.size() > 4096) { return false; }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!started_ || stopping_ || cancelRequested_ || !interactiveShell_ || !shellV2_ ||
+        kind_ != AdbOperationKind::Shell || snapshot_.exitCodeKnown ||
+        snapshot_.status != AdbServiceOperationStatus::Running ||
+        shellInput_.size() >= 32 || data.size() + 5 > 16384 - shellInputBytes_) { return false; }
+    try {
+        const auto length = static_cast<std::uint32_t>(data.size());
+        data.insert(data.begin(), {0, static_cast<std::uint8_t>(length),
+            static_cast<std::uint8_t>(length >> 8), 0, 0});
+        const auto size = data.size();
+        shellInput_.push_back(std::move(data));
+        shellInputBytes_ += size;
+        changed_.notify_all();
+        return true;
+    } catch (...) { return false; }
+}
+
+bool AdbServiceOperation::resizeShell(int rows, int columns) noexcept {
+    if (rows < 1 || rows > 512 || columns < 1 || columns > 512) { return false; }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!started_ || stopping_ || cancelRequested_ || !interactiveShell_ || !shellV2_ ||
+        kind_ != AdbOperationKind::Shell || snapshot_.exitCodeKnown ||
+        snapshot_.status != AdbServiceOperationStatus::Running) { return false; }
+    try {
+        const auto size = std::to_string(rows) + "x" + std::to_string(columns) + ",0x0";
+        std::vector<std::uint8_t> frame{5, static_cast<std::uint8_t>(size.size() + 1), 0, 0, 0};
+        frame.insert(frame.end(), size.begin(), size.end());
+        frame.push_back(0);
+        // Only the newest unsent dimensions matter; resize cannot fill the input queue.
+        shellResize_ = std::move(frame);
+        changed_.notify_all();
+        return true;
+    } catch (...) { return false; }
 }
 
 void AdbServiceOperation::cancel() noexcept {
@@ -249,12 +296,26 @@ bool AdbServiceOperation::appendEvent(const AdbShellEvent& event) noexcept {
     }
     auto& output = event.type == AdbShellEventType::Stdout
         ? snapshot_.stdoutBytes : snapshot_.stderrBytes;
-    const auto accepted = std::min(outputLimit_ - output.size(), event.size);
     try {
+        if (interactiveShell_) {
+            // Keep recent output so a prompt remains visible after an unbounded log.
+            if (event.size >= outputLimit_) {
+                if (!output.empty() || event.size > outputLimit_) snapshot_.outputTruncated = true;
+                output.assign(event.data + event.size - outputLimit_, event.data + event.size);
+            } else {
+                if (output.size() + event.size > outputLimit_) {
+                    output.erase(output.begin(), output.begin() + (output.size() + event.size - outputLimit_));
+                    snapshot_.outputTruncated = true;
+                }
+                if (event.size != 0) output.insert(output.end(), event.data, event.data + event.size);
+            }
+            return true;
+        }
+        const auto accepted = std::min(outputLimit_ - output.size(), event.size);
         if (accepted != 0) { output.insert(output.end(), event.data, event.data + accepted); }
+        if (accepted != event.size) { snapshot_.outputTruncated = true; }
     } catch (...) { return false; }
     // Keep draining after truncation so the target can deliver its final exit packet.
-    if (accepted != event.size) { snapshot_.outputTruncated = true; }
     return true;
 }
 
@@ -342,7 +403,9 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
                 ? AdbServiceOperationError::AllocationFailure : AdbServiceOperationError::InvalidArgument);
             return AdbServiceOperationStatus::Failed;
         }
-        const auto deadline = Clock::now() + timeout_;
+        const bool interactive = command.empty();
+        const auto ioTimeout = std::min(timeout_, std::chrono::milliseconds(10000));
+        const auto deadline = Clock::now() + (interactive ? ioTimeout : timeout_);
         AdbChannelCommand open;
         open.type = AdbChannelCommandType::Open;
         open.service = std::move(service);
@@ -356,9 +419,15 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
         }
         AdbShellV2Decoder decoder;
         bool stdinClosed = false;
+        // A PTY stays alive while idle; OPEN, writes/ACKs and final close remain bounded.
+        auto progressDeadline = deadline;
+        std::vector<std::uint8_t> pendingInput;
+        if (interactive) pendingInput = {5, 10, 0, 0, 0, '2', '4', 'x', '8', '0', ',', '0', 'x', '0', 0};
+        std::size_t inputOffset = 0;
+        bool inputTurn = true;
         for (;;) {
             if (cancelled()) { return AdbServiceOperationStatus::Cancelled; }
-            if (Clock::now() >= deadline) {
+            if (!interactive && Clock::now() >= deadline) {
                 setFailure(AdbServiceOperationError::Timeout, AdbChannelError::None, AdbStreamError::Timeout);
                 return AdbServiceOperationStatus::Failed;
             }
@@ -372,6 +441,15 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
                 setFailure(AdbServiceOperationError::ChannelFailure, AdbChannelError::UnknownChannel);
                 return AdbServiceOperationStatus::Failed;
             }
+            if (interactive) {
+                if (view->state == AdbChannelState::Open && !view->writePending && !decoder.exitReceived()) {
+                    progressDeadline = Clock::now() + ioTimeout;
+                }
+                if (Clock::now() >= progressDeadline) {
+                    setFailure(AdbServiceOperationError::Timeout, AdbChannelError::None, AdbStreamError::Timeout);
+                    return AdbServiceOperationStatus::Failed;
+                }
+            }
             if (view->state == AdbChannelState::Closed &&
                 view->closeReason != AdbChannelCloseReason::PeerClosed) {
                 const auto failedWorker = worker_.snapshot();
@@ -383,11 +461,45 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
                 }
                 return AdbServiceOperationStatus::Failed;
             }
+            if (interactive && !decoder.exitReceived() && view->state == AdbChannelState::Open &&
+                !view->writePending && (inputTurn || !view->readPending)) {
+                if (pendingInput.empty()) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!shellResize_.empty()) {
+                        pendingInput = std::move(shellResize_);
+                        shellResize_.clear();
+                    } else if (!shellInput_.empty()) {
+                        shellInputBytes_ -= shellInput_.front().size();
+                        pendingInput = std::move(shellInput_.front());
+                        shellInput_.erase(shellInput_.begin());
+                    }
+                    inputOffset = 0;
+                }
+                if (!pendingInput.empty()) {
+                    const auto count = std::min<std::size_t>(pendingInput.size() - inputOffset,
+                                                            worker.negotiatedPayloadLimit);
+                    if (count == 0) {
+                        setFailure(AdbServiceOperationError::ProtocolFailure);
+                        return AdbServiceOperationStatus::Failed;
+                    }
+                    AdbChannelCommand write;
+                    write.type = AdbChannelCommandType::Write;
+                    write.localId = localId_;
+                    write.data.assign(pendingInput.begin() + inputOffset, pendingInput.begin() + inputOffset + count);
+                    if (!exchange(std::move(write), Clock::now() + ioTimeout, &completion)) {
+                        return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+                    }
+                    inputOffset += count;
+                    if (inputOffset == pendingInput.size()) pendingInput.clear();
+                    inputTurn = false;
+                    continue;
+                }
+            }
             if (view->readPending) {
                 AdbChannelCommand read;
                 read.type = AdbChannelCommandType::Read;
                 read.localId = localId_;
-                if (!exchange(std::move(read), deadline, &completion)) {
+                if (!exchange(std::move(read), interactive ? Clock::now() + ioTimeout : deadline, &completion)) {
                     return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
                 }
                 if (completion.error == AdbChannelError::WouldBlock) { continue; }
@@ -398,6 +510,7 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
                                    AdbStreamError::None, error);
                         return AdbServiceOperationStatus::Failed;
                     }
+                    if (interactive && decoder.exitReceived()) progressDeadline = Clock::now() + ioTimeout;
                 } else {
                     const AdbShellEvent event{AdbShellEventType::Stdout, completion.data.data(),
                                               completion.data.size(), 0};
@@ -406,6 +519,7 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
                         return AdbServiceOperationStatus::Failed;
                     }
                 }
+                inputTurn = true;
                 continue;
             }
             if (view->state == AdbChannelState::Closed) {
@@ -416,7 +530,7 @@ AdbServiceOperationStatus AdbServiceOperation::execute(const std::string& comman
                 }
                 return AdbServiceOperationStatus::Complete;
             }
-            if (shellV2_ && !stdinClosed && view->state == AdbChannelState::Open) {
+            if (shellV2_ && !interactive && !stdinClosed && view->state == AdbChannelState::Open) {
                 // AOSP shell_protocol.h/daemon/shell_service.cpp at ce023afef190b0cea7f8939e9dd5ee3ee79b137b:
                 // a noninteractive raw command receives EOF through the close-stdin frame.
                 AdbChannelCommand eof;
@@ -924,6 +1038,9 @@ void AdbServiceOperation::run() noexcept {
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            shellInput_.clear();
+            shellInputBytes_ = 0;
+            shellResize_.clear();
             snapshot_.status = cancelRequested_ ? AdbServiceOperationStatus::Cancelled : terminal;
             if (stopping_) { return; }
         }

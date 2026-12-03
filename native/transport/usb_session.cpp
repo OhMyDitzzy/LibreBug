@@ -222,6 +222,7 @@ int UsbSession::startAdbShell(std::string command) noexcept {
     if (protocol_ != 1 || adbHandshakeWorker_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     const auto handshake = adbHandshakeWorker_->snapshot();
     if (handshake.status != AdbHandshakeWorkerStatus::Ready || rawChannelOwner_) { return LIBUSB_ERROR_BUSY; }
+    if (command.empty() && !handshake.peerSupportsShellV2) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     std::string service;
     const auto serviceError = makeAdbShellService(handshake.peerSupportsShellV2, command, &service);
     if (serviceError == AdbShellServiceError::AllocationFailure) { return LIBUSB_ERROR_NO_MEM; }
@@ -239,6 +240,18 @@ int UsbSession::startAdbShell(std::string command) noexcept {
     } catch (...) {
         return LIBUSB_ERROR_NO_MEM;
     }
+}
+
+int UsbSession::writeAdbShellInput(std::vector<std::uint8_t> data) noexcept {
+    if (data.empty() || data.size() > 4096) { return LIBUSB_ERROR_INVALID_PARAM; }
+    return adbServiceOperation_ && adbServiceOperation_->writeShellInput(std::move(data))
+        ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+}
+
+int UsbSession::resizeAdbShell(int rows, int columns) noexcept {
+    if (rows < 1 || rows > 512 || columns < 1 || columns > 512) { return LIBUSB_ERROR_INVALID_PARAM; }
+    return adbServiceOperation_ && adbServiceOperation_->resizeShell(rows, columns)
+        ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
 }
 
 int UsbSession::startAdbReboot(AdbRebootTarget target) noexcept {
@@ -380,6 +393,22 @@ int UsbSessionRegistry::startAdbShell(std::int64_t id, std::int64_t generation,
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
     return session_->startAdbShell(std::move(command));
+}
+
+int UsbSessionRegistry::writeAdbShellInput(std::int64_t id, std::int64_t generation,
+                                          std::vector<std::uint8_t> data) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->writeAdbShellInput(std::move(data));
+}
+
+int UsbSessionRegistry::resizeAdbShell(std::int64_t id, std::int64_t generation,
+                                      int rows, int columns) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->resizeAdbShell(rows, columns);
 }
 
 int UsbSessionRegistry::startAdbReboot(std::int64_t id, std::int64_t generation,

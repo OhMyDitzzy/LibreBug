@@ -175,10 +175,11 @@ jint startAdbShell(JNIEnv* env, jobject, jlong id, jlong generation,
     if (encodedCommand == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
     const jsize length = env->GetArrayLength(encodedCommand);
     if (env->ExceptionCheck()) { return LIBUSB_ERROR_INVALID_PARAM; }
-    if (length <= 0 || static_cast<std::size_t>(length) > librebug::kAdbServiceNameLimit) {
+    if (length < 0 || static_cast<std::size_t>(length) > librebug::kAdbServiceNameLimit) {
         return LIBUSB_ERROR_INVALID_PARAM;
     }
     try {
+        if (length == 0) return librebug::usbSessions().startAdbShell(id, generation, {});
         std::vector<std::uint8_t> commandBytes(static_cast<std::size_t>(length));
         env->GetByteArrayRegion(encodedCommand, 0, length,
                                 reinterpret_cast<jbyte*>(commandBytes.data()));
@@ -190,6 +191,23 @@ jint startAdbShell(JNIEnv* env, jobject, jlong id, jlong generation,
     } catch (...) {
         return LIBUSB_ERROR_OTHER;
     }
+}
+
+jint writeAdbShellInput(JNIEnv* env, jobject, jlong id, jlong generation, jbyteArray data) noexcept {
+    if (data == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+    const auto length = env->GetArrayLength(data);
+    if (env->ExceptionCheck() || length <= 0 || length > 4096) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try {
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+        env->GetByteArrayRegion(data, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+        if (env->ExceptionCheck()) { return LIBUSB_ERROR_INVALID_PARAM; }
+        return librebug::usbSessions().writeAdbShellInput(id, generation, std::move(bytes));
+    } catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
+jint resizeAdbShell(JNIEnv*, jobject, jlong id, jlong generation, jint rows, jint columns) noexcept {
+    if (rows < 1 || rows > 512 || columns < 1 || columns > 512) { return LIBUSB_ERROR_INVALID_PARAM; }
+    return librebug::usbSessions().resizeAdbShell(id, generation, rows, columns);
 }
 
 jint startAdbReboot(JNIEnv*, jobject, jlong id, jlong generation, jint target) noexcept {
@@ -349,6 +367,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeAdbHandshakeStatus", "(JJ)I", reinterpret_cast<void*>(adbHandshakeStatus)},
         {"nativeAdbHandshakeFailureDetails", "(JJ)Ljava/lang/String;", reinterpret_cast<void*>(adbHandshakeFailureDetails)},
         {"nativeStartAdbShell", "(JJ[B)I", reinterpret_cast<void*>(startAdbShell)},
+        {"nativeWriteAdbShellInput", "(JJ[B)I", reinterpret_cast<void*>(writeAdbShellInput)},
+        {"nativeResizeAdbShell", "(JJII)I", reinterpret_cast<void*>(resizeAdbShell)},
         {"nativeStartAdbReboot", "(JJI)I", reinterpret_cast<void*>(startAdbReboot)},
         {"nativeStartAdbSync", "(JJIILjava/lang/String;)I", reinterpret_cast<void*>(startAdbSync)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
