@@ -1497,7 +1497,7 @@ void testRegistryRebootGenerationAndActiveTeardown() {
 
 void testRegistryInteractiveShellSessionGuardsAndLegacySupport() {
     for (const bool v2 : {false, true}) {
-        RegistryBackend backend;
+        SessionBackend backend;
         UsbSessionRegistry registry(backend);
         UniqueFd borrowed(::open("/dev/null", O_RDONLY | O_CLOEXEC));
         const auto id = registry.open(borrowed.get(), {0, 0, 0x81, 2, 1}, 14);
