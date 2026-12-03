@@ -44,6 +44,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -243,12 +245,22 @@ private fun ConsoleText(text: String, color: Color, weight: FontWeight = FontWei
     Text(text, style = MaterialTheme.typography.bodySmall, color = color, fontWeight = weight)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment: ConsoleAttachment?,
                             preparing: Boolean, message: String?, enabled: Boolean,
                             onAttach: () -> Unit, onRemove: () -> Unit, onRun: () -> Unit,
                             onDrop: (DragEvent) -> Boolean, active: Boolean, cancelling: Boolean,
                             compact: Boolean, onCancel: () -> Unit) {
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
+    var imeWasVisible by remember { mutableStateOf(false) }
+    var commandFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(imeVisible) {
+        // Dismissing the IME ends editing; layout changes must not reopen it.
+        if (imeWasVisible && !imeVisible && commandFocused) focusManager.clearFocus()
+        imeWasVisible = imeVisible
+    }
     var dragOver by remember { mutableStateOf(false) }
     val allowDrop by rememberUpdatedState(enabled && !preparing)
     val receive by rememberUpdatedState(onDrop)
@@ -276,8 +288,10 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = input, onValueChange = { if (it.length <= 8192) onInput(it) },
-                    modifier = Modifier.fillMaxWidth(), enabled = !active && !preparing,
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace), maxLines = if (compact) 1 else 3, singleLine = compact,
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { commandFocused = it.isFocused },
+                    enabled = !active && !preparing,
+                    // Keep IME options stable as keyboard insets change the compact layout.
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace), singleLine = true,
                     label = { Text(stringResource(R.string.console_command)) },
                     placeholder = { Text("adb shell id") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
