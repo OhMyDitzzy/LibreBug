@@ -23,6 +23,7 @@
 #include "protocol/adb_shell.hpp"
 #include "protocol/adb_reboot.hpp"
 #include "transport/adb_handshake_worker.hpp"
+#include "core/unique_fd.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -36,13 +37,14 @@
 
 namespace librebug {
 
-enum class AdbOperationKind { Shell, Reboot };
+enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull };
 enum class AdbRebootDelivery { NotStarted, MayHaveBeenSent, Sent, ServiceAccepted };
 enum class AdbRebootObservation { None, PeerClosed, ExpectedDisconnect };
 
 enum class AdbServiceOperationStatus { Idle, Running, Complete, Failed, Cancelled };
 enum class AdbServiceOperationError { None, InvalidArgument, AllocationFailure, ChannelFailure,
-                                    StreamFailure, DecoderFailure, Timeout, ServiceResponse };
+                                    StreamFailure, DecoderFailure, Timeout, ServiceResponse,
+                                    SourceIo, SinkIo, RemoteFailure, ProtocolFailure, ProviderIo };
 
 struct AdbServiceOperationSnapshot {
     AdbServiceOperationStatus status = AdbServiceOperationStatus::Idle;
@@ -58,6 +60,9 @@ struct AdbServiceOperationSnapshot {
     bool exitCodeKnown = false;
     std::uint8_t exitCode = 0;
     bool outputTruncated = false;
+    std::uint64_t transferBytes = 0;
+    std::uint64_t transferLength = 0;
+    bool transferLengthKnown = false;
     std::vector<std::uint8_t> stdoutBytes;
     std::vector<std::uint8_t> stderrBytes;
 };
@@ -73,6 +78,9 @@ public:
     AdbServiceOperation(AdbHandshakeWorker& worker, AdbRebootTarget target,
                         std::chrono::milliseconds timeout = std::chrono::minutes(5),
                         bool shellV2 = false) noexcept;
+    AdbServiceOperation(AdbHandshakeWorker& worker, AdbOperationKind kind, UniqueFd file,
+                        std::string remotePath, bool shellV2,
+                        std::chrono::milliseconds timeout = std::chrono::minutes(30)) noexcept;
     ~AdbServiceOperation();
     AdbServiceOperation(const AdbServiceOperation&) = delete;
     AdbServiceOperation& operator=(const AdbServiceOperation&) = delete;
@@ -80,6 +88,7 @@ public:
     bool start() noexcept;
     bool submit(std::string command) noexcept;
     bool submit(AdbRebootTarget target) noexcept;
+    bool submit(AdbOperationKind kind, UniqueFd file, std::string remotePath) noexcept;
     void cancel() noexcept;
     void join() noexcept;
     AdbServiceOperationSnapshot snapshot() const;
@@ -92,6 +101,14 @@ private:
     void run() noexcept;
     AdbServiceOperationStatus execute(const std::string& command) noexcept;
     AdbServiceOperationStatus executeReboot(AdbRebootTarget target) noexcept;
+    AdbServiceOperationStatus executeSync(int fileFd, const std::string& remotePath) noexcept;
+    bool sendSyncBytes(const std::uint8_t* data, std::size_t size,
+                       Clock::time_point deadline) noexcept;
+    bool readSyncBytes(std::uint8_t* data, std::size_t size,
+                       Clock::time_point deadline) noexcept;
+    bool writeSyncFrame(const char* id, const std::uint8_t* data, std::size_t size,
+                        Clock::time_point deadline) noexcept;
+    bool readSyncStatus(Clock::time_point deadline) noexcept;
     void observeRebootAcceptance() noexcept;
     bool exchange(AdbChannelCommand command, Clock::time_point deadline,
                   AdbChannelCompletion* result, bool observeCancel = true) noexcept;
@@ -105,6 +122,10 @@ private:
     bool shellV2_;
     AdbOperationKind kind_ = AdbOperationKind::Shell;
     AdbRebootTarget rebootTarget_ = AdbRebootTarget::Normal;
+    UniqueFd transferFd_;
+    std::string transferPath_;
+    std::vector<std::uint8_t> syncInput_;
+    std::size_t syncInputOffset_ = 0;
     std::chrono::milliseconds timeout_;
     std::size_t outputLimit_;
     mutable std::mutex mutex_;

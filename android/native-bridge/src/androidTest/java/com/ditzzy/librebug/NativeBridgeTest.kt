@@ -85,4 +85,23 @@ class NativeBridgeTest {
         assertEquals(AdbRebootObservation.NONE, snapshot.rebootObservation)
     }
 
+    @Test fun rejectsInvalidSyncArgumentsAndPreservesBorrowedFdOnStaleSession() {
+        val pipe = ParcelFileDescriptor.createPipe()
+        try {
+            val fd = pipe[0].fd
+            assertEquals(-2, NativeBridge.startAdbSync(Long.MAX_VALUE, 1, 0, fd, "/sdcard/x"))
+            assertEquals(-2, NativeBridge.startAdbSync(Long.MAX_VALUE, 1, 2, -1, "/sdcard/x"))
+            assertEquals(-2, NativeBridge.startAdbSync(Long.MAX_VALUE, 1, 2, fd, "\uD800"))
+            assertEquals(-2, NativeBridge.startAdbSync(Long.MAX_VALUE, 1, 2, fd, "x".repeat(1019)))
+            for (kind in listOf(2, 3)) {
+                assertEquals(-5, NativeBridge.startAdbSync(Long.MAX_VALUE, 1, kind, fd, "/sdcard/x"))
+                ParcelFileDescriptor.dup(pipe[0].fileDescriptor).close()
+            }
+            val snapshot = NativeUsbSession.adbOperationSnapshot(Long.MAX_VALUE, 1)
+            assertEquals(0L, snapshot.transferBytes)
+            assertEquals(0L, snapshot.transferLength)
+            assertFalse(snapshot.transferLengthKnown)
+        } finally { pipe.forEach { it.close() } }
+    }
+
 }

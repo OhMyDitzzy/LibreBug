@@ -28,8 +28,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -64,11 +67,28 @@ import com.ditzzy.librebug.usb.AdbOperationPhase
 import com.ditzzy.librebug.usb.UsbHostController
 import com.ditzzy.librebug.usb.UsbPhase
 import com.ditzzy.librebug.usb.UsbProtocol
+import com.ditzzy.librebug.nativebridge.AdbOperationKind
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val controller by lazy { UsbHostController.get(this) }
     private var pendingCandidateKey: String? = null
+    private var pendingTransfer: Pair<AdbOperationKind, String>? = null
+    private var pendingTransferGeneration = -1L
+    private val pushPicker = registerForActivityResult(OpenDocument()) { uri ->
+        val pending = pendingTransfer ?: return@registerForActivityResult
+        pendingTransfer = null
+        if (uri != null) {
+            controller.runAdbTransfer(pending.first, uri, pending.second, pendingTransferGeneration)
+        }
+    }
+    private val pullPicker = registerForActivityResult(CreateDocument("application/octet-stream")) { uri ->
+        val pending = pendingTransfer ?: return@registerForActivityResult
+        pendingTransfer = null
+        if (uri != null) {
+            controller.runAdbTransfer(pending.first, uri, pending.second, pendingTransferGeneration)
+        }
+    }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         controller.state.value.devices.firstOrNull { it.key == pendingCandidateKey }?.let(controller::connect)
         pendingCandidateKey = null
@@ -77,11 +97,21 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingCandidateKey = savedInstanceState?.getString("notificationCandidate")
+        savedInstanceState?.let { saved ->
+            saved.getString("transferPath")?.let { path ->
+                AdbOperationKind.values().getOrNull(saved.getInt("transferKind", -1))?.let { kind ->
+                    pendingTransfer = kind to path
+                    pendingTransferGeneration = saved.getLong("transferGeneration", -1)
+                }
+            }
+        }
         enableEdgeToEdge()
         setContent {
             LibreBugTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    UsbDevicesScreen(controller) { candidate ->
+                    UsbDevicesScreen(controller,
+                        onPush = { path -> launchTransfer(AdbOperationKind.SYNC_PUSH, path) },
+                        onPull = { path -> launchTransfer(AdbOperationKind.SYNC_PULL, path) }) { candidate ->
                         if (pendingCandidateKey != null) return@UsbDevicesScreen
                         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this,
                                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -94,7 +124,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun launchTransfer(kind: AdbOperationKind, path: String): Boolean {
+        if (pendingTransfer != null || !controller.isValidTransferPath(path)) return false
+        pendingTransfer = kind to path
+        pendingTransferGeneration = controller.transferGeneration()
+        try {
+            if (kind == AdbOperationKind.SYNC_PUSH) pushPicker.launch(arrayOf("*/*"))
+            else pullPicker.launch(path.substringAfterLast('/').ifBlank { "download.bin" })
+        } catch (_: RuntimeException) {
+            pendingTransfer = null
+            return false
+        }
+        return true
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
+        pendingTransfer?.let { (kind, path) ->
+            outState.putString("transferPath", path)
+            outState.putInt("transferKind", kind.ordinal)
+            outState.putLong("transferGeneration", pendingTransferGeneration)
+        }
         outState.putString("notificationCandidate", pendingCandidateKey)
         super.onSaveInstanceState(outState)
     }
@@ -106,7 +155,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandidate) -> Unit) {
+private fun UsbDevicesScreen(controller: UsbHostController, onPush: (String) -> Boolean,
+                             onPull: (String) -> Boolean, connect: (UsbCandidate) -> Unit) {
     val state by controller.state.collectAsState()
     Scaffold { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(24.dp),
@@ -156,7 +206,8 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
                 state.adbHandshakePhase == AdbHandshakePhase.READY
             if (adbReady || state.adbOperation != null) {
                 item {
-                    AdbConsoleCard(state.adbOperation, controller, adbReady)
+                    AdbConsoleCard(state.adbOperation, controller, adbReady,
+                        onPush = onPush, onPull = onPull)
                 }
             }
             if (!state.hostSupported) {
@@ -184,7 +235,7 @@ private fun UsbDevicesScreen(controller: UsbHostController, connect: (UsbCandida
 
 @Composable
 private fun AdbConsoleCard(operation: AdbConsoleOperation?, controller: UsbHostController,
-                                canRun: Boolean) {
+                                canRun: Boolean, onPush: (String) -> Boolean, onPull: (String) -> Boolean) {
     var input by remember { mutableStateOf("adb shell id") }
     var invalidInput by remember { mutableStateOf(false) }
     val active = operation?.phase == AdbOperationPhase.RUNNING ||
@@ -195,6 +246,16 @@ private fun AdbConsoleCard(operation: AdbConsoleOperation?, controller: UsbHostC
             OutlinedTextField(value = input, onValueChange = { if (it.length <= 8192) input = it; invalidInput = false },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text(stringResource(UsbR.string.usb_adb_shell_input_hint)) })
+            var invalidPath by remember { mutableStateOf(false) }
+            var remotePath by remember { mutableStateOf("/sdcard/Download/librebug.bin") }
+            OutlinedTextField(value = remotePath, onValueChange = { if (it.length <= 1024) remotePath = it; invalidPath = false },
+                modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(UsbR.string.usb_adb_sync_remote_path)) })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { invalidPath = !onPush(remotePath) }, enabled = canRun && !active) { Text(stringResource(UsbR.string.usb_adb_sync_push)) }
+                OutlinedButton(onClick = { invalidPath = !onPull(remotePath) }, enabled = canRun && !active) { Text(stringResource(UsbR.string.usb_adb_sync_pull)) }
+            }
+            if (invalidPath) Text(stringResource(UsbR.string.usb_adb_sync_invalid_path),
+                color = MaterialTheme.colorScheme.error)
             if (invalidInput) Text(stringResource(UsbR.string.usb_adb_shell_syntax),
                 color = MaterialTheme.colorScheme.error)
             if (active) {
@@ -219,6 +280,10 @@ private fun AdbConsoleCard(operation: AdbConsoleOperation?, controller: UsbHostC
                         ?: stringResource(UsbR.string.usb_adb_shell_cancelled)
                 }
                 Text("${current.input}  $status", style = MaterialTheme.typography.labelLarge)
+                if (current.kind == AdbOperationKind.SYNC_PUSH || current.kind == AdbOperationKind.SYNC_PULL) {
+                    val total = if (current.transferLengthKnown) current.transferLength.toString() else "?"
+                    Text("${current.transferBytes} / $total bytes · ${current.transferStage.orEmpty()}")
+                }
                 if (current.stdout.isNotEmpty()) {
                     Text(stringResource(if (current.shellV2) UsbR.string.usb_adb_shell_stdout
                         else UsbR.string.usb_adb_shell_merged_output),

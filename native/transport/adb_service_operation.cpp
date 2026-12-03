@@ -21,10 +21,75 @@
 #include "transport/adb_service_operation.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <limits>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <optional>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 namespace librebug {
+
+namespace {
+
+// Poll readiness alone cannot bound a blocking pipe write larger than its free space.
+// This operation is the only user of the provider's data FD; restore shared flags
+// before handing control back to the retained Android descriptor.
+class NonblockingFileGuard final {
+public:
+    explicit NonblockingFileGuard(int fd) noexcept : fd_(fd), flags_(fcntl(fd, F_GETFL)) {
+        active_ = flags_ >= 0 && ((flags_ & O_NONBLOCK) != 0 ||
+                                  fcntl(fd_, F_SETFL, flags_ | O_NONBLOCK) == 0);
+    }
+    ~NonblockingFileGuard() {
+        if (active_ && (flags_ & O_NONBLOCK) == 0) (void)fcntl(fd_, F_SETFL, flags_);
+    }
+    bool active() const noexcept { return active_; }
+private:
+    int fd_;
+    int flags_;
+    bool active_ = false;
+};
+
+class SigpipeGuard final {
+public:
+    SigpipeGuard() noexcept {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGPIPE);
+        if (pthread_sigmask(SIG_BLOCK, &set, &previous_) != 0) return;
+        active_ = true;
+        sigset_t pending;
+        if (sigpending(&pending) == 0) wasPending_ = sigismember(&pending, SIGPIPE) == 1;
+    }
+    ~SigpipeGuard() {
+        if (!active_) return;
+        if (!wasPending_) {
+            sigset_t pending;
+            if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+                sigset_t pipeOnly;
+                sigemptyset(&pipeOnly);
+                sigaddset(&pipeOnly, SIGPIPE);
+                timespec timeout{0, 0};
+                (void)sigtimedwait(&pipeOnly, nullptr, &timeout);
+            }
+        }
+        (void)pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+    }
+    bool active() const noexcept { return active_; }
+private:
+    sigset_t previous_{};
+    bool active_ = false;
+    bool wasPending_ = false;
+};
+
+}
 
 AdbServiceOperation::AdbServiceOperation(AdbHandshakeWorker& worker, std::string command,
                                      bool shellV2, std::chrono::milliseconds timeout,
@@ -44,13 +109,26 @@ AdbServiceOperation::AdbServiceOperation(AdbHandshakeWorker& worker, AdbRebootTa
     snapshot_.rebootTarget = target;
 }
 
+AdbServiceOperation::AdbServiceOperation(AdbHandshakeWorker& worker, AdbOperationKind kind,
+                                         UniqueFd file, std::string remotePath, bool shellV2,
+                                         std::chrono::milliseconds timeout) noexcept
+    : AdbServiceOperation(worker, std::string{}, shellV2, timeout) {
+    kind_ = kind;
+    transferFd_ = std::move(file);
+    transferPath_ = std::move(remotePath);
+    snapshot_.kind = kind;
+    snapshot_.shellV2 = false;
+}
+
 AdbServiceOperation::~AdbServiceOperation() { cancel(); join(); }
 
 bool AdbServiceOperation::start() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     if (started_) { return false; }
     if (stopping_ || (kind_ == AdbOperationKind::Shell && command_.empty()) ||
-        (kind_ == AdbOperationKind::Reboot && adbRebootService(rebootTarget_) == nullptr) || timeout_.count() <= 0 ||
+        (kind_ == AdbOperationKind::Reboot && adbRebootService(rebootTarget_) == nullptr) ||
+        ((kind_ == AdbOperationKind::SyncPush || kind_ == AdbOperationKind::SyncPull) &&
+            (transferFd_.get() < 0 || transferPath_.empty())) || timeout_.count() <= 0 ||
         timeout_ > std::chrono::minutes(30) || outputLimit_ == 0 || outputLimit_ > 1024 * 1024) {
         snapshot_.status = AdbServiceOperationStatus::Failed;
         snapshot_.error = AdbServiceOperationError::InvalidArgument;
@@ -77,6 +155,7 @@ bool AdbServiceOperation::submit(std::string command) noexcept {
     }
     kind_ = AdbOperationKind::Shell;
     command_ = std::move(command);
+    timeout_ = std::chrono::minutes(5);
     snapshot_ = AdbServiceOperationSnapshot{};
     snapshot_.shellV2 = shellV2_;
     snapshot_.status = AdbServiceOperationStatus::Running;
@@ -92,10 +171,32 @@ bool AdbServiceOperation::submit(AdbRebootTarget target) noexcept {
         adbRebootService(target) == nullptr) { return false; }
     kind_ = AdbOperationKind::Reboot;
     rebootTarget_ = target;
+    timeout_ = std::chrono::minutes(5);
     snapshot_ = AdbServiceOperationSnapshot{};
     snapshot_.kind = kind_;
     snapshot_.rebootTarget = target;
     snapshot_.status = AdbServiceOperationStatus::Running;
+    cancelRequested_ = false;
+    queued_ = true;
+    changed_.notify_all();
+    return true;
+}
+
+bool AdbServiceOperation::submit(AdbOperationKind kind, UniqueFd file, std::string remotePath) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if ((kind != AdbOperationKind::SyncPush && kind != AdbOperationKind::SyncPull) ||
+        file.get() < 0 || remotePath.empty() || !started_ || stopping_ || queued_ ||
+        snapshot_.status == AdbServiceOperationStatus::Running) { return false; }
+    kind_ = kind;
+    transferFd_ = std::move(file);
+    transferPath_ = std::move(remotePath);
+    timeout_ = std::chrono::minutes(30);
+    snapshot_ = AdbServiceOperationSnapshot{};
+    snapshot_.kind = kind;
+    snapshot_.shellV2 = false;
+    snapshot_.status = AdbServiceOperationStatus::Running;
+    syncInput_.clear();
+    syncInputOffset_ = 0;
     cancelRequested_ = false;
     queued_ = true;
     changed_.notify_all();
@@ -427,6 +528,327 @@ AdbServiceOperationStatus AdbServiceOperation::executeReboot(AdbRebootTarget tar
     }
 }
 
+bool AdbServiceOperation::sendSyncBytes(const std::uint8_t* data, std::size_t size,
+                                        Clock::time_point deadline) noexcept {
+    if (data == nullptr && size != 0) { setFailure(AdbServiceOperationError::InvalidArgument); return false; }
+    while (size != 0) {
+        if (cancelled()) { setFailure(AdbServiceOperationError::StreamFailure, AdbChannelError::None,
+                                      AdbStreamError::Cancelled); return false; }
+        const auto connection = worker_.snapshot();
+        const auto count = std::min<std::size_t>(size,
+            std::min<std::size_t>(64 * 1024, connection.negotiatedPayloadLimit));
+        if (count == 0) { setFailure(AdbServiceOperationError::ProtocolFailure); return false; }
+        AdbChannelCommand write;
+        write.type = AdbChannelCommandType::Write;
+        write.localId = localId_;
+        try { write.data.assign(data, data + count); }
+        catch (...) { setFailure(AdbServiceOperationError::AllocationFailure); return false; }
+        AdbChannelCompletion completion;
+        if (!exchange(std::move(write), deadline, &completion)) { return false; }
+        for (;;) {
+            if (cancelled()) { setFailure(AdbServiceOperationError::StreamFailure, AdbChannelError::None,
+                                          AdbStreamError::Cancelled); return false; }
+            if (Clock::now() >= deadline) {
+                setFailure(AdbServiceOperationError::Timeout, AdbChannelError::None, AdbStreamError::Timeout);
+                return false;
+            }
+            const auto view = worker_.channelSnapshot(localId_);
+            if (view && view->state == AdbChannelState::Closed && size == count && view->readPending) {
+                // A final sync response may arrive with CLSE immediately after the write ACK.
+                break;
+            }
+            if (!view || view->state == AdbChannelState::Closed) {
+                setFailure(AdbServiceOperationError::ChannelFailure, AdbChannelError::InvalidState);
+                return false;
+            }
+            if (!view->writePending) { break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        data += count;
+        size -= count;
+    }
+    return true;
+}
+
+bool AdbServiceOperation::readSyncBytes(std::uint8_t* data, std::size_t size,
+                                        Clock::time_point deadline) noexcept {
+    if (data == nullptr && size != 0) { setFailure(AdbServiceOperationError::InvalidArgument); return false; }
+    while (size != 0) {
+        if (cancelled()) { setFailure(AdbServiceOperationError::StreamFailure, AdbChannelError::None,
+                                      AdbStreamError::Cancelled); return false; }
+        if (syncInputOffset_ < syncInput_.size()) {
+            const auto count = std::min(size, syncInput_.size() - syncInputOffset_);
+            std::memcpy(data, syncInput_.data() + syncInputOffset_, count);
+            syncInputOffset_ += count;
+            data += count;
+            size -= count;
+            if (syncInputOffset_ == syncInput_.size()) { syncInput_.clear(); syncInputOffset_ = 0; }
+            continue;
+        }
+        if (Clock::now() >= deadline) {
+            setFailure(AdbServiceOperationError::Timeout, AdbChannelError::None, AdbStreamError::Timeout);
+            return false;
+        }
+        const auto connection = worker_.snapshot();
+        if (connection.status != AdbHandshakeWorkerStatus::Ready) {
+            setFailure(AdbServiceOperationError::StreamFailure, AdbChannelError::NotReady,
+                       connection.streamError);
+            return false;
+        }
+        const auto view = worker_.channelSnapshot(localId_);
+        if (!view || (view->state == AdbChannelState::Closed && !view->readPending)) {
+            setFailure(AdbServiceOperationError::ChannelFailure, AdbChannelError::InvalidState);
+            return false;
+        }
+        if (!view->readPending) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
+        AdbChannelCommand read;
+        read.type = AdbChannelCommandType::Read;
+        read.localId = localId_;
+        AdbChannelCompletion completion;
+        if (!exchange(std::move(read), deadline, &completion)) { return false; }
+        if (completion.error == AdbChannelError::WouldBlock) { continue; }
+        if (completion.data.empty() || completion.data.size() > kAdbMaxPayload) {
+            setFailure(AdbServiceOperationError::ProtocolFailure);
+            return false;
+        }
+        syncInput_ = std::move(completion.data);
+    }
+    return true;
+}
+
+bool AdbServiceOperation::writeSyncFrame(const char* id, const std::uint8_t* data, std::size_t size,
+                                         Clock::time_point deadline) noexcept {
+    if (id == nullptr || size > 64 * 1024 || size > std::numeric_limits<std::uint32_t>::max()) {
+        setFailure(AdbServiceOperationError::InvalidArgument); return false;
+    }
+    std::vector<std::uint8_t> frame;
+    try {
+        frame.resize(8 + size);
+        std::memcpy(frame.data(), id, 4);
+        const auto length = static_cast<std::uint32_t>(size);
+        for (unsigned int i = 0; i < 4; ++i) frame[4 + i] = static_cast<std::uint8_t>(length >> (i * 8));
+        if (size != 0) std::memcpy(frame.data() + 8, data, size);
+    } catch (...) { setFailure(AdbServiceOperationError::AllocationFailure); return false; }
+    return sendSyncBytes(frame.data(), frame.size(), deadline);
+}
+
+bool AdbServiceOperation::readSyncStatus(Clock::time_point deadline) noexcept {
+    std::array<std::uint8_t, 8> header{};
+    if (!readSyncBytes(header.data(), header.size(), deadline)) { return false; }
+    const auto length = static_cast<std::uint32_t>(header[4]) |
+        (static_cast<std::uint32_t>(header[5]) << 8) |
+        (static_cast<std::uint32_t>(header[6]) << 16) |
+        (static_cast<std::uint32_t>(header[7]) << 24);
+    if (length > 64 * 1024) { setFailure(AdbServiceOperationError::ProtocolFailure); return false; }
+    if (std::memcmp(header.data(), "OKAY", 4) == 0 && length == 0) { return true; }
+    if (std::memcmp(header.data(), "FAIL", 4) != 0) {
+        setFailure(AdbServiceOperationError::ProtocolFailure); return false;
+    }
+    std::vector<std::uint8_t> message;
+    try { message.resize(length); }
+    catch (...) { setFailure(AdbServiceOperationError::AllocationFailure); return false; }
+    if (length != 0 && !readSyncBytes(message.data(), message.size(), deadline)) { return false; }
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snapshot_.stderrBytes = std::move(message);
+    } catch (...) { setFailure(AdbServiceOperationError::AllocationFailure); return false; }
+    setFailure(AdbServiceOperationError::RemoteFailure);
+    return false;
+}
+
+AdbServiceOperationStatus AdbServiceOperation::executeSync(int fileFd,
+                                                            const std::string& remotePath) noexcept {
+    try {
+        SigpipeGuard sigpipeGuard;
+        if (!sigpipeGuard.active()) {
+            setFailure(AdbServiceOperationError::SinkIo);
+            return AdbServiceOperationStatus::Failed;
+        }
+        if (cancelled()) { return AdbServiceOperationStatus::Cancelled; }
+        if (fileFd < 0 || remotePath.empty() || remotePath.size() > 1018 ||
+            std::any_of(remotePath.begin(), remotePath.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f || c == ','; })) {
+            setFailure(AdbServiceOperationError::InvalidArgument);
+            return AdbServiceOperationStatus::Failed;
+        }
+        static_assert(sizeof(off_t) >= 8, "ADB sync requires 64-bit file offsets");
+        const bool push = kind_ == AdbOperationKind::SyncPush;
+        NonblockingFileGuard fileGuard(fileFd);
+        struct stat metadata{};
+        if (!fileGuard.active() || fstat(fileFd, &metadata) != 0 || metadata.st_size < 0) {
+            setFailure(push ? AdbServiceOperationError::SourceIo : AdbServiceOperationError::SinkIo);
+            return AdbServiceOperationStatus::Failed;
+        }
+        const bool knownLength = push && S_ISREG(metadata.st_mode);
+        const std::uint64_t total = knownLength ? static_cast<std::uint64_t>(metadata.st_size) : 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot_.transferLength = total;
+            snapshot_.transferLengthKnown = knownLength;
+        }
+        const auto deadline = Clock::now() + timeout_;
+        const auto waitForFile = [&](short events) {
+            while (!cancelled() && Clock::now() < deadline) {
+                pollfd descriptor{fileFd, events, 0};
+                const auto result = poll(&descriptor, 1, 100);
+                if (result > 0) return (descriptor.revents & (events | POLLERR | POLLHUP)) != 0;
+                if (result < 0 && errno != EINTR) return false;
+            }
+            setFailure(cancelled() ? AdbServiceOperationError::StreamFailure : AdbServiceOperationError::Timeout,
+                       AdbChannelError::None, cancelled() ? AdbStreamError::Cancelled : AdbStreamError::Timeout);
+            return false;
+        };
+        AdbChannelCommand open;
+        open.type = AdbChannelCommandType::Open;
+        open.service = "sync:";
+        AdbChannelCompletion completion;
+        if (!exchange(std::move(open), deadline, &completion) || localId_ == 0) {
+            return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+        }
+        for (;;) {
+            if (cancelled()) return AdbServiceOperationStatus::Cancelled;
+            if (Clock::now() >= deadline) {
+                setFailure(AdbServiceOperationError::Timeout, AdbChannelError::None, AdbStreamError::Timeout);
+                return AdbServiceOperationStatus::Failed;
+            }
+            const auto connection = worker_.snapshot();
+            if (connection.status != AdbHandshakeWorkerStatus::Ready) {
+                setFailure(AdbServiceOperationError::StreamFailure, AdbChannelError::NotReady, connection.streamError);
+                return AdbServiceOperationStatus::Failed;
+            }
+            const auto channel = worker_.channelSnapshot(localId_);
+            if (!channel || channel->state == AdbChannelState::Closed || channel->state == AdbChannelState::Closing) {
+                setFailure(AdbServiceOperationError::ChannelFailure, AdbChannelError::InvalidState);
+                return AdbServiceOperationStatus::Failed;
+            }
+            if (channel->state == AdbChannelState::Open && channel->openAccepted) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        std::vector<std::uint8_t> path;
+        if (push) {
+            path.assign(remotePath.begin(), remotePath.end());
+            const auto mode = std::to_string(static_cast<unsigned int>(S_IFREG | 0644));
+            path.push_back(','); path.insert(path.end(), mode.begin(), mode.end());
+            if (!writeSyncFrame("SEND", path.data(), path.size(), deadline)) {
+                return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+            }
+            std::array<std::uint8_t, 64 * 1024> buffer{};
+            const auto negotiated = worker_.snapshot().negotiatedPayloadLimit;
+            const auto dataLimit = std::min<std::size_t>(buffer.size(), negotiated > 8 ? negotiated - 8 : 0);
+            if (dataLimit == 0) { setFailure(AdbServiceOperationError::ProtocolFailure); return AdbServiceOperationStatus::Failed; }
+            std::uint64_t offset = 0;
+            while (!knownLength || offset < total) {
+                std::size_t wanted = knownLength ? dataLimit : std::min<std::size_t>(4096, dataLimit);
+                if (knownLength) wanted = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, total - offset));
+                ssize_t count = 0;
+                if (knownLength) {
+                    while (static_cast<std::size_t>(count) < wanted) {
+                        if (!waitForFile(POLLIN)) return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+                        ssize_t part;
+                        do { part = pread(fileFd, buffer.data() + count,
+                            wanted - static_cast<std::size_t>(count), static_cast<off_t>(offset + count)); }
+                        while (part < 0 && errno == EINTR);
+                        if (part < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                            if (!waitForFile(POLLIN)) { setFailure(cancelled() ? AdbServiceOperationError::StreamFailure
+                                : AdbServiceOperationError::SourceIo); return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed; }
+                            continue;
+                        }
+                        if (part <= 0) { setFailure(AdbServiceOperationError::SourceIo); return AdbServiceOperationStatus::Failed; }
+                        count += part;
+                    }
+                } else {
+                    if (!waitForFile(POLLIN)) { setFailure(cancelled() ? AdbServiceOperationError::StreamFailure
+                        : AdbServiceOperationError::SourceIo); return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed; }
+                    do { count = read(fileFd, buffer.data(), wanted); } while (count < 0 && errno == EINTR);
+                    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+                }
+                if (count < 0) { setFailure(AdbServiceOperationError::SourceIo); return AdbServiceOperationStatus::Failed; }
+                if (count == 0) break;
+                if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) - static_cast<std::uint64_t>(count)) {
+                    setFailure(AdbServiceOperationError::SourceIo); return AdbServiceOperationStatus::Failed;
+                }
+                if (!writeSyncFrame("DATA", buffer.data(), static_cast<std::size_t>(count), deadline)) {
+                    return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+                }
+                offset += static_cast<std::uint64_t>(count);
+                std::lock_guard<std::mutex> lock(mutex_); snapshot_.transferBytes = offset;
+            }
+            if (knownLength) {
+                std::uint8_t extra = 0;
+                ssize_t extraCount;
+                do { extraCount = pread(fileFd, &extra, 1, static_cast<off_t>(total)); }
+                while (extraCount < 0 && errno == EINTR);
+                if (extraCount != 0) { setFailure(AdbServiceOperationError::SourceIo); return AdbServiceOperationStatus::Failed; }
+            }
+            std::array<std::uint8_t, 8> done{'D','O','N','E',0,0,0,0};
+            if (!sendSyncBytes(done.data(), done.size(), deadline) || !readSyncStatus(deadline)) {
+                return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+            }
+        } else {
+            path.assign(remotePath.begin(), remotePath.end());
+            if (!writeSyncFrame("RECV", path.data(), path.size(), deadline)) {
+                return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+            }
+            std::array<std::uint8_t, 64 * 1024> buffer{};
+            for (;;) {
+                std::array<std::uint8_t, 8> header{};
+                if (!readSyncBytes(header.data(), header.size(), deadline)) {
+                    return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+                }
+                const auto length = static_cast<std::uint32_t>(header[4]) |
+                    (static_cast<std::uint32_t>(header[5]) << 8) |
+                    (static_cast<std::uint32_t>(header[6]) << 16) |
+                    (static_cast<std::uint32_t>(header[7]) << 24);
+                if (std::memcmp(header.data(), "DONE", 4) == 0) {
+                    { std::lock_guard<std::mutex> lock(mutex_); snapshot_.transferLength = snapshot_.transferBytes; snapshot_.transferLengthKnown = true; }
+                    break;
+                }
+                if (std::memcmp(header.data(), "FAIL", 4) == 0) {
+                    if (length > buffer.size() || !readSyncBytes(buffer.data(), length, deadline)) {
+                        setFailure(AdbServiceOperationError::ProtocolFailure); return AdbServiceOperationStatus::Failed;
+                    }
+                    { std::lock_guard<std::mutex> lock(mutex_); snapshot_.stderrBytes.assign(buffer.begin(), buffer.begin() + length); }
+                    setFailure(AdbServiceOperationError::RemoteFailure); return AdbServiceOperationStatus::Failed;
+                }
+                if (std::memcmp(header.data(), "DATA", 4) != 0 || length == 0 || length > buffer.size() ||
+                    !readSyncBytes(buffer.data(), length, deadline)) {
+                    setFailure(AdbServiceOperationError::ProtocolFailure); return AdbServiceOperationStatus::Failed;
+                }
+                std::size_t written = 0;
+                while (written < length) {
+                    if (!waitForFile(POLLOUT)) {
+                        setFailure(cancelled() ? AdbServiceOperationError::StreamFailure : AdbServiceOperationError::SinkIo);
+                        return cancelled() ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed;
+                    }
+                    ssize_t count;
+                    do { count = write(fileFd, buffer.data() + written, length - written); }
+                    while (count < 0 && errno == EINTR);
+                    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+                    if (count <= 0) { setFailure(AdbServiceOperationError::SinkIo); return AdbServiceOperationStatus::Failed; }
+                    written += static_cast<std::size_t>(count);
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (snapshot_.transferBytes > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) - static_cast<std::uint64_t>(count)) {
+                        snapshot_.error = AdbServiceOperationError::ProtocolFailure;
+                        return AdbServiceOperationStatus::Failed;
+                    }
+                    snapshot_.transferBytes += static_cast<std::uint64_t>(count);
+                }
+            }
+            if (fsync(fileFd) != 0 && errno != EINVAL && errno != EROFS) {
+                setFailure(AdbServiceOperationError::SinkIo);
+                return AdbServiceOperationStatus::Failed;
+            }
+        }
+        if (!syncInput_.empty()) {
+            setFailure(AdbServiceOperationError::ProtocolFailure);
+            return AdbServiceOperationStatus::Failed;
+        }
+        return AdbServiceOperationStatus::Complete;
+    } catch (...) {
+        setFailure(AdbServiceOperationError::AllocationFailure);
+        return AdbServiceOperationStatus::Failed;
+    }
+}
+
 bool AdbServiceOperation::cleanup() noexcept {
     if (localId_ == 0) { return true; }
     const auto deadline = Clock::now() + std::chrono::seconds(2);
@@ -466,15 +888,28 @@ bool AdbServiceOperation::cleanup() noexcept {
 void AdbServiceOperation::run() noexcept {
     for (;;) {
         std::string command;
+        std::string remotePath;
+        UniqueFd transferFile;
+        AdbOperationKind kind;
+        AdbRebootTarget rebootTarget;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             changed_.wait(lock, [this] { return stopping_ || queued_; });
             if (!queued_) { return; }
             command = std::move(command_);
+            remotePath = std::move(transferPath_);
+            transferFile = std::move(transferFd_);
+            kind = kind_;
+            rebootTarget = rebootTarget_;
             queued_ = false;
         }
         localId_ = 0;
-        auto terminal = kind_ == AdbOperationKind::Reboot ? executeReboot(rebootTarget_) : execute(command);
+        auto terminal = kind == AdbOperationKind::Reboot ? executeReboot(rebootTarget) :
+            (kind == AdbOperationKind::SyncPush || kind == AdbOperationKind::SyncPull
+                ? executeSync(transferFile.get(), remotePath) : execute(command));
+        if (kind == AdbOperationKind::SyncPush || kind == AdbOperationKind::SyncPull) {
+            transferFile.reset();
+        }
         if (!cleanup()) {
             worker_.cancel();
             if (terminal == AdbServiceOperationStatus::Complete) {
@@ -482,7 +917,7 @@ void AdbServiceOperation::run() noexcept {
                 terminal = AdbServiceOperationStatus::Failed;
             }
         }
-        if (kind_ == AdbOperationKind::Reboot && worker_.snapshot().status != AdbHandshakeWorkerStatus::Ready) {
+        if (kind == AdbOperationKind::Reboot && worker_.snapshot().status != AdbHandshakeWorkerStatus::Ready) {
             worker_.cancel();
             worker_.join();
             localId_ = 0;

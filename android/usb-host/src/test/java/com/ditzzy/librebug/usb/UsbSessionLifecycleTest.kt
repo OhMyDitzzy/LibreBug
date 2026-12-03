@@ -280,4 +280,38 @@ class UsbSessionLifecycleTest {
         assertEquals(AdbRebootDelivery.NOT_STARTED, lifecycle.state.value.adbOperation!!.rebootDelivery)
     }
 
+    @Test fun syncPathsUseUtf8BoundsAndRejectMalformedInput() {
+        for (path in listOf("/sdcard/x", "/sdcard/a b", "/sdcard/日本語", "/sdcard/\uD83D\uDE00"))
+            assertTrue(validAdbTransferPath(path))
+        assertTrue(validAdbTransferPath("a".repeat(1018)))
+        for (path in listOf("", " ", "x,y", "x\n", "x\u0000", "x\u007f", "\uD800", "a".repeat(1019), "日".repeat(340)))
+            assertFalse(validAdbTransferPath(path))
+    }
+
+    @Test fun syncProgressRemainsActiveAtTotalAndIgnoresStaleOperations() {
+        val lifecycle = lifecycle()
+        val request = lifecycle.begin(candidate)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        lifecycle.adbHandshake(request.generation, AdbHandshakePhase.READY)
+        val first = lifecycle.beginAdbOperation(request.generation, "adb push /sdcard/x", AdbOperationKind.SYNC_PUSH)!!
+        lifecycle.updateAdbOperation(request.generation, first, "", "", false, false, 0, false,
+            AdbOperationPhase.RUNNING, transferBytes = 5_368_709_133, transferLength = 5_368_709_133,
+            transferLengthKnown = true, transferStage = "push")
+        assertEquals(AdbOperationPhase.RUNNING, lifecycle.state.value.adbOperation!!.phase)
+        assertEquals(5_368_709_133L, lifecycle.state.value.adbOperation!!.transferBytes)
+        assertNull(lifecycle.beginAdbOperation(request.generation, "adb shell id"))
+        lifecycle.updateAdbOperation(request.generation, first, "", "denied", false, false, 0, false,
+            AdbOperationPhase.FAILED)
+        val second = lifecycle.beginAdbOperation(request.generation, "adb pull /sdcard/x", AdbOperationKind.SYNC_PULL)!!
+        lifecycle.updateAdbOperation(request.generation, first, "", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE, transferBytes = 7)
+        assertEquals(second, lifecycle.state.value.adbOperation!!.operationId)
+        assertEquals(0L, lifecycle.state.value.adbOperation!!.transferBytes)
+        lifecycle.disconnect("detached", detached = true)
+        lifecycle.updateAdbOperation(request.generation, second, "", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE)
+        assertEquals(AdbOperationPhase.CANCELLED, lifecycle.state.value.adbOperation!!.phase)
+    }
+
 }

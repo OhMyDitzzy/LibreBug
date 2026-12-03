@@ -203,6 +203,21 @@ class UsbHostController private constructor(private val context: Context) {
 
     fun runAdbCommand(input: String): Boolean {
         val command = parseAdbConsoleInput(input) ?: return false
+        return startAdbRequest(command, input)
+    }
+
+    fun transferGeneration(): Long = lifecycle.currentGeneration()
+
+    fun isValidTransferPath(path: String): Boolean = validAdbTransferPath(path)
+
+    fun runAdbTransfer(kind: AdbOperationKind, uri: Uri, remotePath: String, generation: Long): Boolean {
+        if (!lifecycle.isCurrent(generation) || !validAdbTransferPath(remotePath) || uri.scheme != "content") return false
+        if (kind != AdbOperationKind.SYNC_PUSH && kind != AdbOperationKind.SYNC_PULL) return false
+        return startAdbRequest(AdbConsoleCommand.Transfer(kind, uri, remotePath),
+            "${if (kind == AdbOperationKind.SYNC_PUSH) "adb push" else "adb pull"} $remotePath")
+    }
+
+    private fun startAdbRequest(command: AdbConsoleCommand, input: String): Boolean {
         val token = lifecycle.currentGeneration()
         val operationId = lifecycle.beginAdbOperation(token, input, command.kind) ?: return false
         val intent = Intent(context, UsbSessionService::class.java)
@@ -210,6 +225,11 @@ class UsbHostController private constructor(private val context: Context) {
             .putExtra(UsbSessionService.EXTRA_GENERATION, token)
             .putExtra(UsbSessionService.EXTRA_OPERATION_ID, operationId)
             .putExtra(UsbSessionService.EXTRA_COMMAND_INPUT, input)
+        if (command is AdbConsoleCommand.Transfer) {
+            intent.putExtra(UsbSessionService.EXTRA_TRANSFER_URI, command.uri.toString())
+                .putExtra(UsbSessionService.EXTRA_REMOTE_PATH, command.remotePath)
+                .putExtra(UsbSessionService.EXTRA_TRANSFER_KIND, command.transferKind.ordinal)
+        }
         return try {
             checkNotNull(context.startService(intent))
             true
@@ -258,16 +278,25 @@ class UsbHostController private constructor(private val context: Context) {
             NativeUsbSession.OPERATION_COMPLETE -> {
                 phase = if (snapshot.exitCodeKnown && snapshot.exitCode != 0)
                     AdbOperationPhase.FAILED else AdbOperationPhase.COMPLETE
-                message = if (!snapshot.shellV2) context.getString(R.string.usb_adb_shell_legacy_exit_unknown)
-                    else context.getString(R.string.usb_adb_shell_exit_code, snapshot.exitCode)
+                message = when (snapshot.kind) {
+                    AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL ->
+                        context.getString(R.string.usb_adb_sync_complete, snapshot.transferBytes)
+                    AdbOperationKind.REBOOT -> null
+                    else -> if (!snapshot.shellV2) context.getString(R.string.usb_adb_shell_legacy_exit_unknown)
+                        else context.getString(R.string.usb_adb_shell_exit_code, snapshot.exitCode)
+                }
             }
             NativeUsbSession.OPERATION_CANCELLED -> {
                 phase = AdbOperationPhase.CANCELLED
-                message = context.getString(R.string.usb_adb_shell_cancelled)
+                message = if (snapshot.kind == AdbOperationKind.SYNC_PUSH || snapshot.kind == AdbOperationKind.SYNC_PULL)
+                    context.getString(R.string.usb_adb_sync_cancelled, snapshot.transferBytes)
+                else context.getString(R.string.usb_adb_shell_cancelled)
             }
             else -> {
                 phase = AdbOperationPhase.FAILED
-                message = context.getString(R.string.usb_adb_shell_failed,
+                message = if (snapshot.kind == AdbOperationKind.SYNC_PUSH || snapshot.kind == AdbOperationKind.SYNC_PULL)
+                    context.getString(R.string.usb_adb_sync_failed, snapshot.error, snapshot.transferBytes)
+                else context.getString(R.string.usb_adb_shell_failed,
                     snapshot.error, snapshot.channelError, snapshot.streamError, snapshot.decoderError)
             }
         }
@@ -284,7 +313,12 @@ class UsbHostController private constructor(private val context: Context) {
             String(snapshot.stdout, Charsets.UTF_8), String(snapshot.stderr, Charsets.UTF_8),
             snapshot.shellV2, snapshot.exitCodeKnown, snapshot.exitCode,
             snapshot.outputTruncated, phase, operationMessage, snapshot.rebootDelivery, snapshot.rebootObservation,
-            rebootFailureObserved = snapshot.error != 0)
+            rebootFailureObserved = snapshot.error != 0,
+            transferBytes = snapshot.transferBytes,
+            transferLength = snapshot.transferLength,
+            transferLengthKnown = snapshot.transferLengthKnown,
+            transferStage = if (snapshot.kind == AdbOperationKind.SYNC_PUSH) "push" else
+                if (snapshot.kind == AdbOperationKind.SYNC_PULL) "pull" else null)
     }
 
     private fun getRebootMessage(delivery: AdbRebootDelivery, observation: AdbRebootObservation): String =
@@ -347,9 +381,15 @@ internal fun parseAdbShellInput(input: String): String? {
     return command?.takeIf { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= MAX_ADB_SHELL_COMMAND_BYTES }
 }
 
+internal fun validAdbTransferPath(path: String): Boolean =
+    path.isNotBlank() && path.toByteArray(Charsets.UTF_8).let { it.size <= 1018 && it.toString(Charsets.UTF_8) == path } &&
+        path.none { it < ' ' || it == '\u007f' || it == ',' }
+
 internal sealed class AdbConsoleCommand(val kind: AdbOperationKind) {
     class Shell(val command: String) : AdbConsoleCommand(AdbOperationKind.SHELL)
     class Reboot(val target: AdbRebootTarget) : AdbConsoleCommand(AdbOperationKind.REBOOT)
+    class Transfer(val transferKind: AdbOperationKind, val uri: Uri, val remotePath: String) :
+        AdbConsoleCommand(transferKind)
 }
 
 internal fun parseAdbConsoleInput(input: String): AdbConsoleCommand? {

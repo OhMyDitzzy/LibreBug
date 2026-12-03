@@ -77,6 +77,7 @@ public:
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
     int startAdbShell(std::string command) noexcept;
     int startAdbReboot(AdbRebootTarget target) noexcept;
+    int startAdbSync(AdbOperationKind kind, int borrowedFd, std::string remotePath) noexcept;
     void cancelAdbOperation() noexcept;
     AdbServiceOperationSnapshot adbOperationSnapshot() const;
     AdbChannelSubmission submitAdbChannel(AdbChannelCommand command) noexcept;
@@ -108,6 +109,8 @@ public:
                                                      std::int64_t generation) const noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
     int startAdbReboot(std::int64_t id, std::int64_t generation, AdbRebootTarget target) noexcept;
+    int startAdbSync(std::int64_t id, std::int64_t generation, AdbOperationKind kind,
+                     int borrowedFd, std::string remotePath) noexcept;
     int cancelAdbOperation(std::int64_t id, std::int64_t generation) noexcept;
     AdbServiceOperationSnapshot adbOperationSnapshot(std::int64_t id,
                                                 std::int64_t generation) const;

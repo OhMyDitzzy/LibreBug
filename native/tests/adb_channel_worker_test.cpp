@@ -29,7 +29,11 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <cstdlib>
+#include <fcntl.h>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -38,6 +42,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <unistd.h>
 
 namespace {
 
@@ -340,6 +345,332 @@ void testLegacyShellStatusAndCancellation() {
     cancelFixture.pipe->inject(peer(AdbCommand::Close, 92, cancelId));
     waitUntil([&] { return cancelled.snapshot().status == AdbServiceOperationStatus::Cancelled; });
     cancelled.join();
+}
+
+std::vector<std::uint8_t> littleEndianFrame(const char* id, const std::uint8_t* data, std::size_t size) {
+    std::vector<std::uint8_t> frame(id, id + 4);
+    const auto length = static_cast<std::uint32_t>(size);
+    for (unsigned int i = 0; i < 4; ++i) frame.push_back(static_cast<std::uint8_t>(length >> (i * 8)));
+    if (size != 0) frame.insert(frame.end(), data, data + size);
+    return frame;
+}
+
+void acknowledgeHostWrites(Fixture& fixture, std::size_t* cursor) {
+    const auto packets = fixture.pipe->packets();
+    while (*cursor < packets.size()) {
+        const auto& packet = packets[(*cursor)++];
+        if (packet.header.command == AdbCommand::Write) {
+            fixture.pipe->inject(peer(AdbCommand::Okay, packet.header.arg1, packet.header.arg0));
+        }
+    }
+}
+
+void testSyncPushAndPullProtocolCompletion() {
+    {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        char name[] = "/tmp/librebug-sync-push-XXXXXX";
+        UniqueFd source(::mkstemp(name));
+        CHECK(source.get() >= 0);
+        CHECK(::unlink(name) == 0);
+        const std::array<std::uint8_t, 3> bytes{'a', 'b', 'c'};
+        CHECK(::write(source.get(), bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
+        auto operationFd = UniqueFd::duplicate(source.get());
+        AdbServiceOperation operation(fixture.worker, AdbOperationKind::SyncPush,
+            std::move(operationFd), "/data/local/tmp/x", true, 4s);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        auto open = fixture.pipe->packets().back();
+        CHECK(open.header.command == AdbCommand::Open && open.payload == std::vector<std::uint8_t>({'s','y','n','c',':',0}));
+        const auto local = open.header.arg0;
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, local));
+        std::size_t cursor = 2;
+        bool responseSent = false;
+        waitUntil([&] {
+            acknowledgeHostWrites(fixture, &cursor);
+            const auto packets = fixture.pipe->packets();
+            std::vector<std::uint8_t> wire;
+            for (const auto& packet : packets) if (packet.header.command == AdbCommand::Write)
+                wire.insert(wire.end(), packet.payload.begin(), packet.payload.end());
+            const std::vector<std::uint8_t> send{
+                'S','E','N','D',23,0,0,0,'/','d','a','t','a','/','l','o','c','a','l','/','t','m','p','/','x',',','3','3','1','8','8',
+                'D','A','T','A',3,0,0,0,'a','b','c', 'D','O','N','E',0,0,0,0};
+            if (!responseSent && wire.size() >= send.size() &&
+                std::equal(send.begin(), send.end(), wire.begin())) {
+                CHECK(operation.snapshot().status == AdbServiceOperationStatus::Running);
+                const std::vector<std::uint8_t> okay{'O','K','A','Y',0,0,0,0};
+                fixture.pipe->inject(peer(AdbCommand::Write, 90, local, okay));
+                fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+                responseSent = true;
+            }
+            return operation.snapshot().status != AdbServiceOperationStatus::Running;
+        });
+        CHECK(responseSent);
+        const auto result = operation.snapshot();
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.kind == AdbOperationKind::SyncPush);
+        CHECK(result.transferBytes == bytes.size() && result.transferLengthKnown && result.transferLength == bytes.size());
+        operation.join();
+    }
+    {
+        Fixture fixture(2s, kAdbProtocolVersion, 64, true);
+        char name[] = "/tmp/librebug-sync-pull-XXXXXX";
+        UniqueFd sink(::mkstemp(name));
+        CHECK(sink.get() >= 0);
+        CHECK(::unlink(name) == 0);
+        auto operationFd = UniqueFd::duplicate(sink.get());
+        AdbServiceOperation operation(fixture.worker, AdbOperationKind::SyncPull,
+            std::move(operationFd), "/sdcard/x", true, 4s);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        const auto open = fixture.pipe->packets().back();
+        const auto local = open.header.arg0;
+        CHECK(open.payload == std::vector<std::uint8_t>({'s','y','n','c',':',0}));
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, local));
+        fixture.pipe->waitPackets(3);
+        const auto request = fixture.pipe->packets().back();
+        CHECK(request.header.command == AdbCommand::Write);
+        const std::vector<std::uint8_t> pullRequest{
+            'R','E','C','V', static_cast<std::uint8_t>(std::strlen("/sdcard/x")),0,0,0,
+            '/','s','d','c','a','r','d','/','x'};
+        CHECK(request.payload == pullRequest);
+        fixture.pipe->inject(peer(AdbCommand::Okay, 90, local));
+        const std::array<std::uint8_t, 3> bytes{'x', 'y', 'z'};
+        auto response = littleEndianFrame("DATA", bytes.data(), bytes.size());
+        const std::vector<std::uint8_t> done{'D','O','N','E',4,0,0,0};
+        response.insert(response.end(), done.begin(), done.end());
+        fixture.pipe->inject(peer(AdbCommand::Write, 90, local, response));
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+        waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+        const auto result = operation.snapshot();
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.kind == AdbOperationKind::SyncPull);
+        CHECK(result.transferBytes == bytes.size() && result.transferLengthKnown && result.transferLength == bytes.size());
+        std::array<std::uint8_t, 3> actual{};
+        CHECK(::pread(sink.get(), actual.data(), actual.size(), 0) == static_cast<ssize_t>(actual.size()));
+        CHECK(actual == bytes);
+        operation.join();
+    }
+}
+
+UniqueFd syncTemporaryFile() {
+    char name[] = "/tmp/librebug-sync-test-XXXXXX";
+    UniqueFd file(::mkstemp(name));
+    CHECK(file.get() >= 0 && ::unlink(name) == 0);
+    return file;
+}
+
+std::uint32_t acceptSyncOpen(Fixture& fixture) {
+    fixture.pipe->waitPackets(2);
+    const auto packet = fixture.pipe->packets().back();
+    CHECK(packet.header.command == AdbCommand::Open);
+    CHECK(packet.payload == std::vector<std::uint8_t>({'s','y','n','c',':',0}));
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, packet.header.arg0));
+    fixture.pipe->waitPackets(3);
+    const auto request = fixture.pipe->packets().back();
+    CHECK(request.header.command == AdbCommand::Write);
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, packet.header.arg0));
+    return packet.header.arg0;
+}
+
+void injectSyncChunk(Fixture& fixture, std::uint32_t local, std::vector<std::uint8_t> bytes) {
+    const auto okayCount = [&] {
+        const auto packets = fixture.pipe->packets();
+        return std::count_if(packets.begin(), packets.end(), [&](const auto& packet) {
+            return packet.header.command == AdbCommand::Okay && packet.header.arg0 == local;
+        });
+    };
+    const auto before = okayCount();
+    fixture.pipe->inject(peer(AdbCommand::Write, 90, local, std::move(bytes)));
+    waitUntil([&] { return okayCount() > before; });
+}
+
+void testSyncLargeFragmentedPullAndMissingFinalStatus() {
+    Fixture fixture(5s, kAdbProtocolVersion, 4096);
+    auto file = syncTemporaryFile();
+    AdbServiceOperation operation(fixture.worker, AdbOperationKind::SyncPull,
+        UniqueFd::duplicate(file.get()), "/sdcard/x", false, 10s);
+    CHECK(operation.start());
+    const auto local = acceptSyncOpen(fixture);
+    std::vector<std::uint8_t> data(65536);
+    for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>(i * 13);
+    const auto wire = littleEndianFrame("DATA", data.data(), data.size());
+    injectSyncChunk(fixture, local, {wire.begin(), wire.begin() + 3});
+    for (std::size_t offset = 3; offset < wire.size(); offset += 4096) {
+        const auto end = std::min(offset + 4096, wire.size());
+        injectSyncChunk(fixture, local, {wire.begin() + offset, wire.begin() + end});
+    }
+    waitUntil([&] { return operation.snapshot().transferBytes == data.size(); });
+    CHECK(operation.snapshot().status == AdbServiceOperationStatus::Running);
+    injectSyncChunk(fixture, local, {'D','O','N','E',0,0,0,0});
+    fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+    waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+    CHECK(operation.snapshot().status == AdbServiceOperationStatus::Complete);
+    std::vector<std::uint8_t> actual(data.size());
+    CHECK(::pread(file.get(), actual.data(), actual.size(), 0) == static_cast<ssize_t>(actual.size()));
+    CHECK(actual == data);
+    operation.join();
+}
+
+void testSyncRejectsFailureMalformedAndTruncatedResponses() {
+    const std::vector<std::vector<std::uint8_t>> responses{
+        {'F','A','I','L',6,0,0,0,'d','e','n','i','e','d'},
+        {'D','A','T','A',1,0,1,0}, // 65537 exceeds the sync limit.
+        {'D','A','T','A',3,0,0,0,'x'},
+        {'D','A','T','A',1,0,0,0,'x'}, // EOF is insufficient without DONE.
+        {'N','O','P','E',0,0,0,0},
+        {'D','O','N','E',0,0,0,0,'x'},
+    };
+    for (std::size_t i = 0; i < responses.size(); ++i) {
+        Fixture fixture;
+        auto file = syncTemporaryFile();
+        AdbServiceOperation operation(fixture.worker, AdbOperationKind::SyncPull,
+            UniqueFd::duplicate(file.get()), "/sdcard/x", false, 1s);
+        CHECK(operation.start());
+        const auto local = acceptSyncOpen(fixture);
+        fixture.pipe->inject(peer(AdbCommand::Write, 90, local, responses[i]));
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+        waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+        const auto result = operation.snapshot();
+        CHECK(result.status == AdbServiceOperationStatus::Failed);
+        if (i == 0) {
+            CHECK(result.error == AdbServiceOperationError::RemoteFailure);
+            CHECK(std::string(result.stderrBytes.begin(), result.stderrBytes.end()) == "denied");
+        }
+        operation.join();
+    }
+}
+
+void testSyncPipeCancellationDeadlineAndBrokenSink() {
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        Fixture fixture(2s);
+        int descriptors[2];
+        CHECK(::pipe(descriptors) == 0);
+        UniqueFd reader(descriptors[0]), writer(descriptors[1]);
+        const bool push = scenario == 0 || scenario == 1;
+        const int borrowed = push ? reader.get() : writer.get();
+        const int flags = ::fcntl(borrowed, F_GETFL);
+        if (scenario == 2) {
+            CHECK(::fcntl(writer.get(), F_SETFL, O_NONBLOCK) == 0);
+            std::array<std::uint8_t, 4096> fill{};
+            while (::write(writer.get(), fill.data(), fill.size()) > 0) { }
+            CHECK(::fcntl(writer.get(), F_SETFL, flags) == 0);
+        }
+        if (scenario == 3) reader.reset();
+        auto owned = UniqueFd::duplicate(borrowed);
+        const auto nativeFd = owned.get();
+        AdbServiceOperation operation(fixture.worker, push ? AdbOperationKind::SyncPush : AdbOperationKind::SyncPull,
+            std::move(owned), "/sdcard/x", false, scenario == 1 ? 100ms : 1s);
+        CHECK(operation.start());
+        const auto local = acceptSyncOpen(fixture);
+        if (!push) injectSyncChunk(fixture, local, {'D','A','T','A',1,0,0,0,'x'});
+        if (scenario == 0 || scenario == 2) operation.cancel();
+        waitUntil([&] {
+            const auto packets = fixture.pipe->packets();
+            return std::any_of(packets.begin(), packets.end(), [&](const auto& packet) {
+                return packet.header.command == AdbCommand::Close && packet.header.arg0 == local;
+            });
+        });
+        fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+        waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+        const auto result = operation.snapshot();
+        CHECK(result.status == (scenario == 0 || scenario == 2 ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed));
+        if (scenario == 1) CHECK(result.error == AdbServiceOperationError::Timeout);
+        if (scenario == 3) CHECK(result.error == AdbServiceOperationError::SinkIo);
+        CHECK(::fcntl(nativeFd, F_GETFD) == -1 && errno == EBADF);
+        CHECK(::fcntl(borrowed, F_GETFL) == flags);
+        operation.join();
+    }
+}
+
+void testSyncEmptyPushFinalFailureDetachAndDispatcherReuse() {
+    for (int outcome = 0; outcome < 4; ++outcome) {
+        Fixture fixture(2s);
+        auto file = syncTemporaryFile();
+        AdbServiceOperation operation(fixture.worker, AdbOperationKind::SyncPush,
+            UniqueFd::duplicate(file.get()), "/sdcard/x", false, 1s);
+        CHECK(operation.start());
+        fixture.pipe->waitPackets(2);
+        const auto local = fixture.pipe->packets().back().header.arg0;
+        // Hold OPEN's ACK to prove SEND cannot race service acceptance.
+        std::this_thread::sleep_for(20ms);
+        CHECK(fixture.pipe->packets().size() == 2);
+        CHECK(operation.snapshot().status == AdbServiceOperationStatus::Running);
+        if (outcome == 2) fixture.pipe->inject(peer(AdbCommand::Close, 0, local));
+        else {
+            fixture.pipe->inject(peer(AdbCommand::Okay, 90, local));
+            std::size_t cursor = 2;
+            waitUntil([&] {
+                acknowledgeHostWrites(fixture, &cursor);
+                const auto packets = fixture.pipe->packets();
+                return std::any_of(packets.begin(), packets.end(), [](const auto& packet) {
+                    return packet.header.command == AdbCommand::Write &&
+                        packet.payload == std::vector<std::uint8_t>({'D','O','N','E',0,0,0,0});
+                });
+            });
+            CHECK(operation.snapshot().status == AdbServiceOperationStatus::Running);
+            if (outcome == 3) {
+                std::lock_guard<std::mutex> lock(fixture.pipe->mutex);
+                fixture.pipe->readFailure = std::make_pair(AdbIoStatus::Detached, std::size_t{0});
+                fixture.pipe->changed.notify_all();
+            } else {
+                fixture.pipe->inject(peer(AdbCommand::Write, 90, local, outcome == 0
+                    ? std::vector<std::uint8_t>{'O','K','A','Y',0,0,0,0}
+                    : std::vector<std::uint8_t>{'F','A','I','L',6,0,0,0,'d','e','n','i','e','d'}));
+                fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+            }
+        }
+        waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+        CHECK(operation.snapshot().status == (outcome == 0 ? AdbServiceOperationStatus::Complete : AdbServiceOperationStatus::Failed));
+        CHECK(operation.snapshot().transferBytes == 0);
+        if (outcome == 1) CHECK(operation.snapshot().error == AdbServiceOperationError::RemoteFailure);
+        if (outcome == 0) {
+            auto before = fixture.pipe->packets().size();
+            CHECK(operation.submit(std::string{"id"}));
+            fixture.pipe->waitPackets(before + 1);
+            auto id = fixture.pipe->packets().back().header.arg0;
+            fixture.pipe->inject(peer(AdbCommand::Okay, 91, id));
+            fixture.pipe->inject(peer(AdbCommand::Write, 91, id, {'x'}));
+            fixture.pipe->inject(peer(AdbCommand::Close, 91, id));
+            waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+            CHECK(operation.snapshot().status == AdbServiceOperationStatus::Complete);
+            CHECK(operation.snapshot().kind == AdbOperationKind::Shell);
+            before = fixture.pipe->packets().size();
+            CHECK(operation.submit(AdbOperationKind::SyncPull, UniqueFd::duplicate(file.get()), "/sdcard/x"));
+            fixture.pipe->waitPackets(before + 1);
+            id = fixture.pipe->packets().back().header.arg0;
+            fixture.pipe->inject(peer(AdbCommand::Okay, 92, id));
+            fixture.pipe->waitPackets(before + 2);
+            fixture.pipe->inject(peer(AdbCommand::Okay, 92, id));
+            fixture.pipe->inject(peer(AdbCommand::Write, 92, id, {'D','O','N','E',0,0,0,0}));
+            fixture.pipe->inject(peer(AdbCommand::Close, 92, id));
+            waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+            CHECK(operation.snapshot().status == AdbServiceOperationStatus::Complete);
+            CHECK(operation.snapshot().kind == AdbOperationKind::SyncPull);
+            CHECK(operation.snapshot().stdoutBytes.empty());
+        }
+        operation.join();
+    }
+}
+
+void testSyncLargeSourceLengthAndEarlyTruncation() {
+    Fixture fixture(2s);
+    auto source = syncTemporaryFile();
+    constexpr std::uint64_t length = (std::uint64_t{5} << 30) + 13;
+    CHECK(::ftruncate(source.get(), static_cast<off_t>(length)) == 0);
+    AdbServiceOperation operation(fixture.worker, AdbOperationKind::SyncPush,
+        UniqueFd::duplicate(source.get()), "/sdcard/x", false, 1s);
+    CHECK(operation.start());
+    fixture.pipe->waitPackets(2);
+    const auto local = fixture.pipe->packets().back().header.arg0;
+    CHECK(operation.snapshot().transferLengthKnown && operation.snapshot().transferLength == length);
+    CHECK(::ftruncate(source.get(), 0) == 0);
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, local));
+    fixture.pipe->waitPackets(3);
+    fixture.pipe->inject(peer(AdbCommand::Okay, 90, local));
+    waitUntil([&] { return operation.snapshot().error == AdbServiceOperationError::SourceIo; });
+    fixture.pipe->inject(peer(AdbCommand::Close, 90, local));
+    waitUntil([&] { return operation.snapshot().status != AdbServiceOperationStatus::Running; });
+    CHECK(operation.snapshot().status == AdbServiceOperationStatus::Failed);
+    CHECK(operation.snapshot().transferBytes == 0);
+    operation.join();
 }
 
 void waitForLocalClose(Fixture& fixture, std::uint32_t localId) {
@@ -1004,6 +1335,14 @@ void testRegistryShellGenerationAndActiveTeardown() {
 }
 
 int main() {
+    std::cout << "Running sync fragmentation, final status, failure, pipe, and large-length tests" << std::endl;
+    testSyncLargeFragmentedPullAndMissingFinalStatus();
+    testSyncRejectsFailureMalformedAndTruncatedResponses();
+    testSyncPipeCancellationDeadlineAndBrokenSink();
+    testSyncLargeSourceLengthAndEarlyTruncation();
+    testSyncEmptyPushFinalFailureDetachAndDispatcherReuse();
+    std::cout << "Running testSyncPushAndPullProtocolCompletion" << std::endl;
+    testSyncPushAndPullProtocolCompletion();
     std::cout << "Running testRebootTargetsAndSerialReuse" << std::endl;
     testRebootTargetsAndSerialReuse();
     std::cout << "Running testRebootRejectionDiagnosticsAndDetach" << std::endl;

@@ -50,6 +50,49 @@ void putLittleEndian32(std::uint8_t* output, std::uint32_t value) noexcept {
     output[3] = static_cast<std::uint8_t>(value >> 24);
 }
 
+void putLittleEndian64(std::uint8_t* output, std::uint64_t value) noexcept {
+    for (unsigned int i = 0; i < 8; ++i) output[i] = static_cast<std::uint8_t>(value >> (i * 8));
+}
+
+bool utf16ToUtf8(JNIEnv* env, jstring value, std::string* output) {
+    if (env == nullptr || value == nullptr || output == nullptr) return false;
+    const jsize length = env->GetStringLength(value);
+    if (env->ExceptionCheck() || length > 1018) return false;
+    const jchar* chars = env->GetStringChars(value, nullptr);
+    if (chars == nullptr) return false;
+    bool valid = true;
+    try {
+        output->clear();
+        output->reserve(static_cast<std::size_t>(length) * 3);
+        for (jsize i = 0; i < length; ++i) {
+            std::uint32_t codepoint = chars[i];
+            if (codepoint >= 0xd800 && codepoint <= 0xdbff) {
+                if (i + 1 >= length || chars[i + 1] < 0xdc00 || chars[i + 1] > 0xdfff) { valid = false; break; }
+                codepoint = 0x10000 + ((codepoint - 0xd800) << 10) + (chars[++i] - 0xdc00);
+            } else if (codepoint >= 0xdc00 && codepoint <= 0xdfff) { valid = false; break; }
+            if (codepoint <= 0x7f) output->push_back(static_cast<char>(codepoint));
+            else if (codepoint <= 0x7ff) {
+                output->push_back(static_cast<char>(0xc0 | (codepoint >> 6)));
+                output->push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+            } else if (codepoint <= 0xffff) {
+                output->push_back(static_cast<char>(0xe0 | (codepoint >> 12)));
+                output->push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+                output->push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+            } else {
+                output->push_back(static_cast<char>(0xf0 | (codepoint >> 18)));
+                output->push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f)));
+                output->push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+                output->push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+            }
+        }
+    } catch (...) {
+        env->ReleaseStringChars(value, chars);
+        throw;
+    }
+    env->ReleaseStringChars(value, chars);
+    return valid && !env->ExceptionCheck();
+}
+
 jlong openSession(JNIEnv*, jobject, jint fd, jint number, jint alternate,
                   jint input, jint output, jint protocol, jlong generation) noexcept {
     try {
@@ -156,6 +199,19 @@ jint startAdbReboot(JNIEnv*, jobject, jlong id, jlong generation, jint target) n
     catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
+jint startAdbSync(JNIEnv* env, jobject, jlong id, jlong generation, jint kind,
+                  jint fd, jstring remotePath) noexcept {
+    if (fd < 0 || remotePath == nullptr || (kind != static_cast<jint>(librebug::AdbOperationKind::SyncPush) &&
+        kind != static_cast<jint>(librebug::AdbOperationKind::SyncPull))) return LIBUSB_ERROR_INVALID_PARAM;
+    try {
+        std::string path;
+        if (!utf16ToUtf8(env, remotePath, &path) || path.empty() || path.size() > 1018)
+            return LIBUSB_ERROR_INVALID_PARAM;
+        return librebug::usbSessions().startAdbSync(id, generation,
+            static_cast<librebug::AdbOperationKind>(kind), fd, std::move(path));
+    } catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
 jint cancelAdbOperation(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
     try { return librebug::usbSessions().cancelAdbOperation(id, generation); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
@@ -164,7 +220,7 @@ jint cancelAdbOperation(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
 jbyteArray adbOperationSnapshot(JNIEnv* env, jobject, jlong id, jlong generation) noexcept {
     try {
         const auto snapshot = librebug::usbSessions().adbOperationSnapshot(id, generation);
-        constexpr std::size_t headerSize = 60;
+        constexpr std::size_t headerSize = 80;
         const auto outputSize = snapshot.stdoutBytes.size() + snapshot.stderrBytes.size();
         if (outputSize > static_cast<std::size_t>(std::numeric_limits<jsize>::max()) - headerSize) {
             return nullptr;
@@ -185,6 +241,9 @@ jbyteArray adbOperationSnapshot(JNIEnv* env, jobject, jlong id, jlong generation
         putLittleEndian32(encoded.data() + 48, static_cast<std::uint32_t>(snapshot.rebootTarget));
         putLittleEndian32(encoded.data() + 52, static_cast<std::uint32_t>(snapshot.rebootDelivery));
         putLittleEndian32(encoded.data() + 56, static_cast<std::uint32_t>(snapshot.rebootObservation));
+        putLittleEndian64(encoded.data() + 60, snapshot.transferBytes);
+        putLittleEndian64(encoded.data() + 68, snapshot.transferLength);
+        putLittleEndian32(encoded.data() + 76, snapshot.transferLengthKnown ? 1U : 0U);
         std::copy(snapshot.stdoutBytes.begin(), snapshot.stdoutBytes.end(), encoded.begin() + headerSize);
         std::copy(snapshot.stderrBytes.begin(), snapshot.stderrBytes.end(),
                   encoded.begin() + headerSize + snapshot.stdoutBytes.size());
@@ -291,6 +350,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeAdbHandshakeFailureDetails", "(JJ)Ljava/lang/String;", reinterpret_cast<void*>(adbHandshakeFailureDetails)},
         {"nativeStartAdbShell", "(JJ[B)I", reinterpret_cast<void*>(startAdbShell)},
         {"nativeStartAdbReboot", "(JJI)I", reinterpret_cast<void*>(startAdbReboot)},
+        {"nativeStartAdbSync", "(JJIILjava/lang/String;)I", reinterpret_cast<void*>(startAdbSync)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
         {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},

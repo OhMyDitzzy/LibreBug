@@ -21,6 +21,7 @@
 #include "transport/usb_session.hpp"
 
 #include <libusb.h>
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <utility>
@@ -257,6 +258,30 @@ int UsbSession::startAdbReboot(AdbRebootTarget target) noexcept {
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
+int UsbSession::startAdbSync(AdbOperationKind kind, int borrowedFd, std::string remotePath) noexcept {
+    if ((kind != AdbOperationKind::SyncPush && kind != AdbOperationKind::SyncPull) ||
+        borrowedFd < 0 || remotePath.empty() || remotePath.size() > 1018 ||
+        std::any_of(remotePath.begin(), remotePath.end(), [](unsigned char c) {
+            return c < 0x20 || c == 0x7f || c == ',';
+        })) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (protocol_ != 1 || adbHandshakeWorker_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    const auto handshake = adbHandshakeWorker_->snapshot();
+    if (handshake.status != AdbHandshakeWorkerStatus::Ready || rawChannelOwner_) { return LIBUSB_ERROR_BUSY; }
+    auto ownedFd = UniqueFd::duplicate(borrowedFd);
+    if (ownedFd.get() < 0) { return LIBUSB_ERROR_IO; }
+    if (adbServiceOperation_ != nullptr) {
+        return adbServiceOperation_->submit(kind, std::move(ownedFd), std::move(remotePath))
+            ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    }
+    try {
+        auto operation = std::make_unique<AdbServiceOperation>(*adbHandshakeWorker_, kind,
+            std::move(ownedFd), std::move(remotePath), handshake.peerSupportsShellV2);
+        if (!operation->start()) { return LIBUSB_ERROR_INVALID_PARAM; }
+        adbServiceOperation_ = std::move(operation);
+        return LIBUSB_SUCCESS;
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
+}
+
 void UsbSession::cancelAdbOperation() noexcept {
     if (adbServiceOperation_ != nullptr) { adbServiceOperation_->cancel(); }
 }
@@ -363,6 +388,15 @@ int UsbSessionRegistry::startAdbReboot(std::int64_t id, std::int64_t generation,
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
     return session_->startAdbReboot(target);
+}
+
+int UsbSessionRegistry::startAdbSync(std::int64_t id, std::int64_t generation,
+                                     AdbOperationKind kind, int borrowedFd,
+                                     std::string remotePath) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startAdbSync(kind, borrowedFd, std::move(remotePath));
 }
 
 int UsbSessionRegistry::cancelAdbOperation(std::int64_t id,

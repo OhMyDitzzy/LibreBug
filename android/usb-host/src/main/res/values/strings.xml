@@ -67,4 +67,11 @@
     <string name="usb_adb_reboot_detached">USB disconnected after reboot service acceptance, as expected during reboot. Reconnect and verify the target mode.</string>
     <string name="usb_adb_reboot_failed">Failed: %1$s (error %2$d, channel %3$d, stream %4$d)</string>
     <string name="usb_adb_reboot_cancelled">Stopped waiting locally: %1$s</string>
+    <string name="usb_adb_sync_complete">Transfer complete · %1$d bytes</string>
+    <string name="usb_adb_sync_cancelled">Transfer cancelled · %1$d bytes completed; the destination may be partial.</string>
+    <string name="usb_adb_sync_failed">Transfer failed (error %1$d) after %2$d bytes; the destination may be partial.</string>
+    <string name="usb_adb_sync_remote_path">Remote file path</string>
+    <string name="usb_adb_sync_push">Push</string>
+    <string name="usb_adb_sync_pull">Pull</string>
+    <string name="usb_adb_sync_invalid_path">Enter a file path of at most 1018 UTF-8 bytes, without control characters or commas.</string>
 </resources>

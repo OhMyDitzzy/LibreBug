@@ -66,6 +66,22 @@
       "source_sha256": "39a1e79fe4706ae007d49922f23b4d745b3a23484d9196c5d3923ca9227b5093",
       "fixture": "adb_reboot_known_answer.hpp",
       "generator": "Literal service names including NUL terminators, manually specified independently of the service mapper; no upstream code copied."
+    },
+    {
+      "name": "ADB sync v1 wire reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "file_sync_protocol.h",
+      "source_sha256": "f2a7e62e43acbef8dc6883b65c341235825d4ef94fe0b3bfc38293225c21b0f9",
+      "generator": "Literal SEND/RECV/DATA/DONE/OKAY/FAIL wire transcripts in adb_channel_worker_test.cpp; no upstream code copied."
+    },
+    {
+      "name": "ADB sync v1 wire reference",
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "revision": "ce023afef190b0cea7f8939e9dd5ee3ee79b137b",
+      "source_file": "daemon/file_sync_service.cpp",
+      "source_sha256": "b9e75439311a6ea0d9c64203f6c1e9e415705c0325c4f91ab1d7339cbaedbf5e",
+      "generator": "Literal SEND/RECV/DATA/DONE/OKAY/FAIL wire transcripts in adb_channel_worker_test.cpp; no upstream code copied."
     }
   ],
   "files": {

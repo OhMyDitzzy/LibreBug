@@ -122,7 +122,11 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                        outputTruncated: Boolean, phase: AdbOperationPhase, message: String? = null,
                        rebootDelivery: AdbRebootDelivery = AdbRebootDelivery.NOT_STARTED,
                        rebootObservation: AdbRebootObservation = AdbRebootObservation.NONE,
-                       rebootFailureObserved: Boolean = false) {
+                       rebootFailureObserved: Boolean = false,
+                       transferBytes: Long = 0,
+                       transferLength: Long = 0,
+                       transferLengthKnown: Boolean = false,
+                       transferStage: String? = null) {
         val operation = state.value.adbOperation ?: return
         if (!isCurrent(token) || operation.operationId != operationId) return
         if (operation.phase !in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return
@@ -136,7 +140,11 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                 rebootDelivery else operation.rebootDelivery,
             rebootObservation = if (rebootObservation != AdbRebootObservation.NONE)
                 rebootObservation else operation.rebootObservation,
-            rebootFailureObserved = operation.rebootFailureObserved || rebootFailureObserved))
+            rebootFailureObserved = operation.rebootFailureObserved || rebootFailureObserved,
+            transferBytes = transferBytes,
+            transferLength = transferLength,
+            transferLengthKnown = transferLengthKnown,
+            transferStage = transferStage))
     }
 
     fun failCurrent(message: String) = fail(generation, message)

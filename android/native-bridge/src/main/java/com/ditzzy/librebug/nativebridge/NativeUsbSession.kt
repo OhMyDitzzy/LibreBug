@@ -24,7 +24,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 enum class AdbRebootTarget(val code: Int) { NORMAL(0), BOOTLOADER(1), RECOVERY(2) }
-enum class AdbOperationKind { SHELL, REBOOT }
+enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL }
 enum class AdbRebootDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, SERVICE_ACCEPTED }
 enum class AdbRebootObservation { NONE, PEER_CLOSED, EXPECTED_DISCONNECT }
 
@@ -44,6 +44,9 @@ data class NativeAdbOperationSnapshot(
     val rebootTarget: AdbRebootTarget,
     val rebootDelivery: AdbRebootDelivery,
     val rebootObservation: AdbRebootObservation,
+    val transferBytes: Long,
+    val transferLength: Long,
+    val transferLengthKnown: Boolean,
 )
 
 object NativeUsbSession {
@@ -79,6 +82,10 @@ object NativeUsbSession {
     fun startAdbReboot(id: Long, generation: Long, target: AdbRebootTarget): Int =
         NativeBridge.startAdbReboot(id, generation, target.code)
 
+    fun startAdbSync(id: Long, generation: Long, kind: AdbOperationKind,
+                     fd: Int, remotePath: String): Int =
+        NativeBridge.startAdbSync(id, generation, kind.ordinal, fd, remotePath)
+
     fun cancelAdbOperation(id: Long, generation: Long): Int =
         NativeBridge.cancelAdbOperation(id, generation)
 
@@ -97,21 +104,34 @@ object NativeUsbSession {
         val outputTruncated = buffer.int != 0
         val stdoutLength = buffer.int
         val stderrLength = buffer.int
-        val kind = AdbOperationKind.values()[buffer.int]
-        val rebootTarget = AdbRebootTarget.values()[buffer.int]
-        val delivery = AdbRebootDelivery.values()[buffer.int]
-        val observation = AdbRebootObservation.values()[buffer.int]
+        val kindIndex = buffer.int
+        require(kindIndex in AdbOperationKind.values().indices)
+        val kind = AdbOperationKind.values()[kindIndex]
+        val rebootTargetIndex = buffer.int
+        val deliveryIndex = buffer.int
+        val observationIndex = buffer.int
+        require(rebootTargetIndex in AdbRebootTarget.values().indices &&
+            deliveryIndex in AdbRebootDelivery.values().indices &&
+            observationIndex in AdbRebootObservation.values().indices)
+        val rebootTarget = AdbRebootTarget.values()[rebootTargetIndex]
+        val delivery = AdbRebootDelivery.values()[deliveryIndex]
+        val observation = AdbRebootObservation.values()[observationIndex]
+        val transferBytes = buffer.long
+        val transferLength = buffer.long
+        val transferLengthKnown = buffer.int != 0
         require(stdoutLength in 0..65536 && stderrLength in 0..65536 &&
             status in OPERATION_IDLE..OPERATION_CANCELLED)
         require(stdoutLength >= 0 && stderrLength >= 0 &&
             stdoutLength.toLong() + stderrLength == buffer.remaining().toLong())
+        require(transferBytes >= 0 && transferLength >= 0)
         val stdout = ByteArray(stdoutLength)
         val stderr = ByteArray(stderrLength)
         buffer.get(stdout)
         buffer.get(stderr)
         return NativeAdbOperationSnapshot(status, error, channelError, streamError, decoderError,
-            shellV2, exitCodeKnown, exitCode, outputTruncated, stdout, stderr, kind, rebootTarget, delivery, observation)
+            shellV2, exitCodeKnown, exitCode, outputTruncated, stdout, stderr, kind, rebootTarget,
+            delivery, observation, transferBytes, transferLength, transferLengthKnown)
     }
 
-    private const val OPERATION_SNAPSHOT_HEADER_SIZE = 60
+    private const val OPERATION_SNAPSHOT_HEADER_SIZE = 80
 }

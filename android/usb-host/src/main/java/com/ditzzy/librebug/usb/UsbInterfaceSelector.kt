@@ -75,6 +75,10 @@ data class AdbConsoleOperation(
     val rebootDelivery: AdbRebootDelivery = AdbRebootDelivery.NOT_STARTED,
     val rebootObservation: AdbRebootObservation = AdbRebootObservation.NONE,
     val rebootFailureObserved: Boolean = false,
+    val transferBytes: Long = 0,
+    val transferLength: Long = 0,
+    val transferLengthKnown: Boolean = false,
+    val transferStage: String? = null,
 )
 data class UsbUiState(
     val devices: List<UsbCandidate> = emptyList(),
