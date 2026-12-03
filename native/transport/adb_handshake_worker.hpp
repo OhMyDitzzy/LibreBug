@@ -21,6 +21,7 @@
 #pragma once
 
 #include "protocol/adb_handshake.hpp"
+#include "transport/adb_channel_worker.hpp"
 #include "protocol/adb_stream.hpp"
 
 #include <chrono>
@@ -44,6 +45,8 @@ struct AdbHandshakeWorkerSnapshot {
     AdbHandshakeState handshakeState = AdbHandshakeState::Idle;
     AdbHandshakeError handshakeError = AdbHandshakeError::None;
     AdbStreamError streamError = AdbStreamError::None;
+    std::uint32_t negotiatedVersion = 0;
+    std::uint32_t negotiatedPayloadLimit = 0;
 };
 
 class AdbHandshakeWorker final {
@@ -51,7 +54,8 @@ public:
     AdbHandshakeWorker(AdbByteTransport& transport,
                        std::unique_ptr<AdbHostIdentity> identity,
                        std::chrono::milliseconds timeout = std::chrono::seconds(30),
-                       std::chrono::milliseconds authorizationTimeout = std::chrono::minutes(5)) noexcept;
+                       std::chrono::milliseconds authorizationTimeout = std::chrono::minutes(5),
+                       bool runChannels = false) noexcept;
     ~AdbHandshakeWorker();
     AdbHandshakeWorker(const AdbHandshakeWorker&) = delete;
     AdbHandshakeWorker& operator=(const AdbHandshakeWorker&) = delete;
@@ -60,6 +64,9 @@ public:
     void cancel() noexcept;
     void join() noexcept;
     AdbHandshakeWorkerSnapshot snapshot() const noexcept;
+    AdbChannelSubmission submitChannel(AdbChannelCommand command) noexcept;
+    std::optional<AdbChannelCompletion> takeChannelCompletion() noexcept;
+    std::optional<AdbChannelSnapshot> channelSnapshot(std::uint32_t id) const noexcept;
 
 private:
     void run() noexcept;
@@ -75,6 +82,9 @@ private:
     std::thread thread_;
     AdbHandshakeWorkerSnapshot snapshot_;
     bool started_ = false;
+    bool runChannels_ = false;
+    bool cancelRequested_ = false;
+    std::unique_ptr<AdbChannelWorker> channels_;
 };
 
 }

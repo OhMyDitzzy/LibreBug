@@ -22,6 +22,7 @@
 
 #include <libusb.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -44,46 +45,41 @@ using librebug::AdbUsbTransport;
 
 class FakeBackend final : public AdbBulkTransferBackend {
 public:
-    struct Submission {
-        bool write;
-        std::uint8_t* buffer;
-        std::size_t length;
-        unsigned int timeoutMs;
-    };
-
+    struct Submission { bool write; std::uint8_t* buffer; std::size_t length; unsigned int timeoutMs; };
     bool startOk = true;
     bool completeOnCancel = true;
     int submitResult = 0;
-
     bool start() noexcept override { return startOk; }
-
     int submit(bool write, std::uint8_t* buffer, std::size_t length, unsigned int timeoutMs,
                Completion completion, void* context) noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
         CHECK(!closed_);
-        if (active_ || completion == nullptr) { return LIBUSB_ERROR_BUSY; }
+        auto& lane = lanes_[write ? 1 : 0];
+        if (lane.active || completion == nullptr) { return LIBUSB_ERROR_BUSY; }
         submissions_.push_back({write, buffer, length, timeoutMs});
         changed_.notify_all();
         if (submitResult != 0) { return submitResult; }
-        active_ = true;
-        completion_ = completion;
-        context_ = context;
+        lane.active = true;
+        lane.completion = completion;
+        lane.context = context;
         return 0;
     }
-
     int cancel() noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++cancellations_;
         changed_.notify_all();
-        if (!active_) { return LIBUSB_ERROR_NOT_FOUND; }
-        if (completeOnCancel && !completionQueued_) {
-            completionStatus_ = AdbIoStatus::Cancelled;
-            completionLength_ = 0;
-            completionQueued_ = true;
+        bool found = false;
+        for (auto& lane : lanes_) {
+            if (!lane.active) { continue; }
+            found = true;
+            if (completeOnCancel && !lane.queued) {
+                lane.status = AdbIoStatus::Cancelled;
+                lane.length = 0;
+                lane.queued = true;
+            }
         }
-        return 0;
+        return found ? 0 : LIBUSB_ERROR_NOT_FOUND;
     }
-
     int poll(std::chrono::milliseconds timeout) noexcept override {
         Completion callback = nullptr;
         void* context = nullptr;
@@ -92,94 +88,80 @@ public:
         {
             std::unique_lock<std::mutex> lock(mutex_);
             changed_.wait_for(lock, timeout, [this] {
-                return completionQueued_ || interrupted_ || pollFailure_;
+                return lanes_[0].queued || lanes_[1].queued || interrupted_ || pollFailure_;
             });
             interrupted_ = false;
-            if (pollFailure_) {
-                pollFailure_ = false;
-                return LIBUSB_ERROR_IO;
+            if (pollFailure_) { pollFailure_ = false; return LIBUSB_ERROR_IO; }
+            for (auto& lane : lanes_) {
+                if (!lane.queued) { continue; }
+                callback = lane.completion;
+                context = lane.context;
+                status = lane.status;
+                length = lane.length;
+                lane = Lane{};
+                break;
             }
-            if (!completionQueued_) { return 0; }
-            completionQueued_ = false;
-            active_ = false;
-            callback = completion_;
-            context = context_;
-            status = completionStatus_;
-            length = completionLength_;
-            completion_ = nullptr;
-            context_ = nullptr;
         }
-        callback(context, status, length);
+        if (callback) { callback(context, status, length); }
         return 0;
     }
-
     void interrupt() noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
         interrupted_ = true;
         changed_.notify_all();
     }
-
     void close() noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
-        CHECK(!active_ && !closed_);
+        CHECK(!lanes_[0].active && !lanes_[1].active && !closed_);
         closed_ = true;
         changed_.notify_all();
     }
-
     bool waitForSubmissions(std::size_t count) {
         std::unique_lock<std::mutex> lock(mutex_);
-        return changed_.wait_for(lock, std::chrono::seconds(2), [&] {
-            return submissions_.size() >= count;
-        });
+        return changed_.wait_for(lock, std::chrono::seconds(2), [&] { return submissions_.size() >= count; });
     }
-
     bool waitForCancellation() {
         std::unique_lock<std::mutex> lock(mutex_);
         return changed_.wait_for(lock, std::chrono::seconds(2), [&] { return cancellations_ > 0; });
     }
-
     Submission submission(std::size_t index) {
         std::lock_guard<std::mutex> lock(mutex_);
         CHECK(index < submissions_.size());
         return submissions_[index];
     }
-
-    std::size_t submissionCount() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return submissions_.size();
-    }
-
+    std::size_t submissionCount() { std::lock_guard<std::mutex> lock(mutex_); return submissions_.size(); }
     void complete(AdbIoStatus status, std::size_t length) {
         std::lock_guard<std::mutex> lock(mutex_);
-        CHECK(active_ && !completionQueued_);
-        completionStatus_ = status;
-        completionLength_ = length;
-        completionQueued_ = true;
-        changed_.notify_all();
+        CHECK(lanes_[0].active != lanes_[1].active);
+        queue(lanes_[1].active ? lanes_[1] : lanes_[0], status, length);
     }
-
-    void failPoll() {
+    void complete(bool write, AdbIoStatus status, std::size_t length) {
         std::lock_guard<std::mutex> lock(mutex_);
-        pollFailure_ = true;
-        changed_.notify_all();
+        queue(lanes_[write ? 1 : 0], status, length);
     }
-
-    bool closed() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return closed_;
-    }
-
+    void failPoll() { std::lock_guard<std::mutex> lock(mutex_); pollFailure_ = true; changed_.notify_all(); }
+    bool closed() { std::lock_guard<std::mutex> lock(mutex_); return closed_; }
 private:
+    struct Lane {
+        Completion completion = nullptr;
+        void* context = nullptr;
+        AdbIoStatus status = AdbIoStatus::Error;
+        std::size_t length = 0;
+        bool active = false;
+        bool queued = false;
+    };
+    void queue(Lane& lane, AdbIoStatus status, std::size_t length) {
+        CHECK(lane.active && !lane.queued);
+        lane.status = status;
+        lane.length = length;
+        lane.queued = true;
+        changed_.notify_all();
+    }
     std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<Submission> submissions_;
-    Completion completion_ = nullptr;
-    void* context_ = nullptr;
-    AdbIoStatus completionStatus_ = AdbIoStatus::Error;
-    std::size_t completionLength_ = 0;
+    std::array<Lane, 2> lanes_{};
     int cancellations_ = 0;
-    bool active_ = false;
-    bool completionQueued_ = false;
     bool interrupted_ = false;
     bool pollFailure_ = false;
     bool closed_ = false;
@@ -228,7 +210,7 @@ void checkReadShortAndOverlappingCall() {
     CHECK(observed->waitForSubmissions(1));
     CHECK(!observed->submission(0).write && observed->submission(0).length == sizeof(bytes));
     std::size_t overlapping = 99;
-    CHECK(transport.write(bytes, sizeof(bytes), &overlapping) == AdbIoStatus::Error);
+    CHECK(transport.read(bytes, sizeof(bytes), &overlapping) == AdbIoStatus::Error);
     CHECK(overlapping == 0 && observed->submissionCount() == 1);
     observed->complete(AdbIoStatus::Ok, 3);
     reader.join();
@@ -443,6 +425,78 @@ void checkPacketBoundariesAndZlpFailure() {
     }
 }
 
+void checkDuplexAndIndependentDeadlines() {
+    auto backend = std::make_unique<FakeBackend>();
+    auto* observed = backend.get();
+    AdbUsbTransport transport(std::move(backend), 0x81, 0x02, 64);
+    CHECK(transport.supportsConcurrentReadWrite());
+    transport.setReadDeadline(Clock::time_point::max());
+    std::uint8_t incoming[4]{}, outgoing[4]{};
+    AdbIoStatus readStatus = AdbIoStatus::Error, writeStatus = AdbIoStatus::Error;
+    std::size_t readCount = 0, writeCount = 0;
+    std::thread reader([&] { readStatus = transport.read(incoming, sizeof(incoming), &readCount); });
+    CHECK(observed->waitForSubmissions(1));
+    CHECK(observed->submission(0).timeoutMs == 0);
+    transport.setWriteDeadline(Clock::now() + std::chrono::seconds(1));
+    std::thread writer([&] { writeStatus = transport.write(outgoing, sizeof(outgoing), &writeCount); });
+    CHECK(observed->waitForSubmissions(2));
+    CHECK(observed->submission(1).write && observed->submission(1).timeoutMs > 0);
+    std::size_t overlap = 99;
+    CHECK(transport.write(outgoing, sizeof(outgoing), &overlap) == AdbIoStatus::Error && overlap == 0);
+    observed->complete(true, AdbIoStatus::Ok, sizeof(outgoing));
+    writer.join();
+    CHECK(writeStatus == AdbIoStatus::Ok && writeCount == sizeof(outgoing));
+    transport.setWriteDeadline(Clock::now() - std::chrono::seconds(1));
+    observed->complete(false, AdbIoStatus::Ok, sizeof(incoming));
+    reader.join();
+    CHECK(readStatus == AdbIoStatus::Ok && readCount == sizeof(incoming));
+}
+
+void checkDuplexFailureCancelsOtherLane() {
+    for (const auto failure : {AdbIoStatus::Detached, AdbIoStatus::Timeout, AdbIoStatus::Error}) {
+        auto backend = std::make_unique<FakeBackend>();
+        auto* observed = backend.get();
+        AdbUsbTransport transport(std::move(backend), 0x81, 0x02, 64);
+        std::uint8_t incoming[4]{}, outgoing[4]{};
+        AdbIoStatus readStatus = AdbIoStatus::Ok, writeStatus = AdbIoStatus::Ok;
+        std::size_t readCount = 0, writeCount = 0;
+        std::thread reader([&] { readStatus = transport.read(incoming, sizeof(incoming), &readCount); });
+        CHECK(observed->waitForSubmissions(1));
+        std::thread writer([&] { writeStatus = transport.write(outgoing, sizeof(outgoing), &writeCount); });
+        CHECK(observed->waitForSubmissions(2));
+        observed->complete(true, failure, 2);
+        writer.join();
+        CHECK(observed->waitForCancellation());
+        reader.join();
+        CHECK(readStatus == failure && writeStatus == failure && readCount == 0 && writeCount == 2);
+        CHECK(observed->submissionCount() == 2);
+    }
+}
+
+void checkDuplexCloseWaitsForBothCallbacks() {
+    auto backend = std::make_unique<FakeBackend>();
+    auto* observed = backend.get();
+    backend->completeOnCancel = false;
+    AdbUsbTransport transport(std::move(backend), 0x81, 0x02, 64);
+    std::uint8_t incoming[4]{}, outgoing[4]{};
+    AdbIoStatus readStatus = AdbIoStatus::Ok, writeStatus = AdbIoStatus::Ok;
+    std::size_t readCount = 0, writeCount = 0;
+    std::thread reader([&] { readStatus = transport.read(incoming, sizeof(incoming), &readCount); });
+    CHECK(observed->waitForSubmissions(1));
+    std::thread writer([&] { writeStatus = transport.write(outgoing, sizeof(outgoing), &writeCount); });
+    CHECK(observed->waitForSubmissions(2));
+    std::thread closer([&] { transport.close(); });
+    CHECK(observed->waitForCancellation());
+    observed->complete(true, AdbIoStatus::Cancelled, 2);
+    writer.join();
+    CHECK(!observed->closed());
+    observed->complete(false, AdbIoStatus::Cancelled, 1);
+    reader.join();
+    closer.join();
+    CHECK(observed->closed() && readCount == 1 && writeCount == 2);
+    CHECK(readStatus == AdbIoStatus::Cancelled && writeStatus == AdbIoStatus::Cancelled);
+}
+
 }
 
 int main() {
@@ -457,5 +511,8 @@ int main() {
     checkCloseWaitsForTerminalCallback();
     checkBackendFailures();
     checkPacketBoundariesAndZlpFailure();
-    std::cout << "ADB USB transport passed: partial I/O, terminal status, suffix ZLP, deadlines, cancel, close and framing\n";
+    checkDuplexAndIndependentDeadlines();
+    checkDuplexFailureCancelsOtherLane();
+    checkDuplexCloseWaitsForBothCallbacks();
+    std::cout << "ADB USB transport passed: partial I/O, terminal status, suffix ZLP, duplex, independent deadlines, cancel, close and framing\n";
 }

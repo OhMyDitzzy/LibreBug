@@ -63,9 +63,9 @@ private:
 AdbHandshakeWorker::AdbHandshakeWorker(AdbByteTransport& transport,
                                        std::unique_ptr<AdbHostIdentity> identity,
                                        std::chrono::milliseconds timeout,
-                                       std::chrono::milliseconds authorizationTimeout) noexcept
+                                       std::chrono::milliseconds authorizationTimeout, bool runChannels) noexcept
     : transport_(transport), identity_(std::move(identity)), timeout_(timeout),
-      authorizationTimeout_(authorizationTimeout) {}
+      authorizationTimeout_(authorizationTimeout), runChannels_(runChannels) {}
 
 AdbHandshakeWorker::~AdbHandshakeWorker() {
     cancel();
@@ -74,7 +74,7 @@ AdbHandshakeWorker::~AdbHandshakeWorker() {
 
 bool AdbHandshakeWorker::start() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (started_ || identity_ == nullptr || timeout_.count() <= 0 ||
+    if (started_ || cancelRequested_ || identity_ == nullptr || timeout_.count() <= 0 ||
         authorizationTimeout_.count() <= 0) { return false; }
     started_ = true;
     snapshot_.status = AdbHandshakeWorkerStatus::Running;
@@ -92,8 +92,11 @@ void AdbHandshakeWorker::cancel() noexcept {
     bool shouldCancel = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        cancelRequested_ = true;
         shouldCancel = snapshot_.status == AdbHandshakeWorkerStatus::Running ||
-            snapshot_.status == AdbHandshakeWorkerStatus::AwaitingAuthorization;
+            snapshot_.status == AdbHandshakeWorkerStatus::AwaitingAuthorization ||
+            (runChannels_ && snapshot_.status == AdbHandshakeWorkerStatus::Ready);
+        if (channels_) { channels_->cancel(); }
     }
     if (shouldCancel) { transport_.cancel(); }
 }
@@ -102,11 +105,39 @@ void AdbHandshakeWorker::join() noexcept {
     if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) {
         try { thread_.join(); } catch (...) {}
     }
+    AdbChannelWorker* channels = nullptr;
+    { std::lock_guard<std::mutex> lock(mutex_); channels = channels_.get(); }
+    if (channels != nullptr) { channels->join(); }
 }
 
 AdbHandshakeWorkerSnapshot AdbHandshakeWorker::snapshot() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    return snapshot_;
+    auto result = snapshot_;
+    if (channels_) {
+        const auto state = channels_->snapshot();
+        if (state.state == AdbChannelWorkerState::Failed || state.state == AdbChannelWorkerState::Cancelled) {
+            result.status = state.state == AdbChannelWorkerState::Failed
+                ? AdbHandshakeWorkerStatus::Failed : AdbHandshakeWorkerStatus::Cancelled;
+            result.streamError = state.streamError;
+        }
+    }
+    return result;
+}
+
+AdbChannelSubmission AdbHandshakeWorker::submitChannel(AdbChannelCommand command) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (channels_) { return channels_->submit(std::move(command)); }
+    AdbChannelSubmission result;
+    result.error = AdbChannelError::NotReady;
+    return result;
+}
+std::optional<AdbChannelCompletion> AdbHandshakeWorker::takeChannelCompletion() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return channels_ ? channels_->takeCompletion() : std::nullopt;
+}
+std::optional<AdbChannelSnapshot> AdbHandshakeWorker::channelSnapshot(std::uint32_t id) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return channels_ ? channels_->channelSnapshot(id) : std::nullopt;
 }
 
 void AdbHandshakeWorker::setHandshakeState(AdbHandshakeState state) noexcept {
@@ -197,7 +228,25 @@ void AdbHandshakeWorker::run() noexcept {
             }
         }
 
+        std::unique_ptr<AdbChannelWorker> channels;
+        if (runChannels_) {
+            channels = std::make_unique<AdbChannelWorker>(transport_, timeout_);
+            if (!channels->start(handshake)) {
+                const auto error = channels->snapshot().streamError;
+                setStreamFailure(error == AdbStreamError::None ? AdbStreamError::InvalidArgument : error);
+                return;
+            }
+        }
         std::lock_guard<std::mutex> lock(mutex_);
+        if (cancelRequested_) {
+            if (channels) { channels->cancel(); }
+            snapshot_.status = AdbHandshakeWorkerStatus::Cancelled;
+            snapshot_.streamError = AdbStreamError::Cancelled;
+            return;
+        }
+        channels_ = std::move(channels);
+        snapshot_.negotiatedVersion = handshake.negotiatedVersion();
+        snapshot_.negotiatedPayloadLimit = handshake.negotiatedPayloadLimit();
         snapshot_.handshakeState = AdbHandshakeState::Ready;
         snapshot_.status = AdbHandshakeWorkerStatus::Ready;
     } catch (...) {

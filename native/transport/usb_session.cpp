@@ -191,7 +191,8 @@ int UsbSession::startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noe
     if (protocol_ != 1 || adbTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     if (adbHandshakeWorker_ != nullptr) { return LIBUSB_ERROR_BUSY; }
     try {
-        auto worker = std::make_unique<AdbHandshakeWorker>(*adbTransport_, std::move(identity));
+        auto worker = std::make_unique<AdbHandshakeWorker>(*adbTransport_, std::move(identity),
+            std::chrono::seconds(30), std::chrono::minutes(5), true);
         if (!worker->start()) { return LIBUSB_ERROR_NO_MEM; }
         adbHandshakeWorker_ = std::move(worker);
         return LIBUSB_SUCCESS;
@@ -207,6 +208,19 @@ void UsbSession::cancelAdbHandshake() noexcept {
 AdbHandshakeWorkerSnapshot UsbSession::adbHandshakeSnapshot() const noexcept {
     return adbHandshakeWorker_ == nullptr ? AdbHandshakeWorkerSnapshot{}
                                           : adbHandshakeWorker_->snapshot();
+}
+
+AdbChannelSubmission UsbSession::submitAdbChannel(AdbChannelCommand command) noexcept {
+    if (adbHandshakeWorker_) { return adbHandshakeWorker_->submitChannel(std::move(command)); }
+    AdbChannelSubmission result;
+    result.error = AdbChannelError::NotReady;
+    return result;
+}
+std::optional<AdbChannelCompletion> UsbSession::takeAdbChannelCompletion() noexcept {
+    return adbHandshakeWorker_ ? adbHandshakeWorker_->takeChannelCompletion() : std::nullopt;
+}
+std::optional<AdbChannelSnapshot> UsbSession::adbChannelSnapshot(std::uint32_t id) const noexcept {
+    return adbHandshakeWorker_ ? adbHandshakeWorker_->channelSnapshot(id) : std::nullopt;
 }
 
 std::int64_t UsbSessionRegistry::open(int fd, const UsbInterfaceSpec& spec, std::int64_t generation) {
@@ -271,6 +285,29 @@ AdbHandshakeWorkerSnapshot UsbSessionRegistry::adbHandshakeSnapshot(
         return invalid;
     }
     return session_->adbHandshakeSnapshot();
+}
+
+AdbChannelSubmission UsbSessionRegistry::submitAdbChannel(std::int64_t id, std::int64_t generation,
+                                                        AdbChannelCommand command) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!changing_ && session_ && id == id_ && generation == generation_) {
+        return session_->submitAdbChannel(std::move(command));
+    }
+    AdbChannelSubmission result;
+    result.error = AdbChannelError::NotReady;
+    return result;
+}
+std::optional<AdbChannelCompletion> UsbSessionRegistry::takeAdbChannelCompletion(
+    std::int64_t id, std::int64_t generation) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !changing_ && session_ && id == id_ && generation == generation_
+        ? session_->takeAdbChannelCompletion() : std::nullopt;
+}
+std::optional<AdbChannelSnapshot> UsbSessionRegistry::adbChannelSnapshot(
+    std::int64_t id, std::int64_t generation, std::uint32_t channelId) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !changing_ && session_ && id == id_ && generation == generation_
+        ? session_->adbChannelSnapshot(channelId) : std::nullopt;
 }
 
 UsbSessionRegistry& usbSessions() {

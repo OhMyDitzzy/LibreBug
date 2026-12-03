@@ -328,9 +328,32 @@ void testHeaderPayloadBoundariesAndSharedDeadline() {
     CHECK(decoded.payload == packet.payload && reader.deadlineUpdates == 1);
 }
 
+void testIdleHeaderFraming() {
+    FakeTransport empty;
+    AdbPacket packet;
+    CHECK(librebug::readAdbPacket(empty, false, librebug::kAdbMaxPayload, &packet,
+                                  std::chrono::seconds(1), false, true) == AdbStreamError::EndOfStream);
+    FakeTransport truncated;
+    truncated.input = {0x4f, 0x4b, 0x41};
+    CHECK(librebug::readAdbPacket(truncated, false, librebug::kAdbMaxPayload, &packet,
+                                  std::chrono::seconds(1), false, true) == AdbStreamError::TruncatedHeader);
+    CHECK(truncated.deadlineUpdates == 2);
+    FakeTransport complete;
+    AdbPacket source;
+    source.header.command = AdbCommand::Okay;
+    source.header.arg0 = 90;
+    source.header.arg1 = 1;
+    CHECK(librebug::encodeAdbPacket(source, false, &complete.input) == librebug::AdbPacketError::None);
+    complete.readChunks = {7};
+    CHECK(librebug::readAdbPacket(complete, false, librebug::kAdbMaxPayload, &packet,
+                                  std::chrono::seconds(1), false, true) == AdbStreamError::None);
+    CHECK(packet.header.arg0 == 90 && packet.header.arg1 == 1 && complete.deadlineUpdates == 2);
+}
+
 }
 
 int main() {
+    testIdleHeaderFraming();
     testPartialReadAndWrite();
     testTruncationAndTransportErrors();
     testPacketValidationAndBounds();

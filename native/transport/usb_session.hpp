@@ -73,6 +73,9 @@ public:
     int startAdbHandshake(std::unique_ptr<AdbHostIdentity> identity) noexcept;
     void cancelAdbHandshake() noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
+    AdbChannelSubmission submitAdbChannel(AdbChannelCommand command) noexcept;
+    std::optional<AdbChannelCompletion> takeAdbChannelCompletion() noexcept;
+    std::optional<AdbChannelSnapshot> adbChannelSnapshot(std::uint32_t id) const noexcept;
 private:
     UsbBackend& backend_;
     UniqueFd fd_;
@@ -95,6 +98,12 @@ public:
     int cancelAdbHandshake(std::int64_t id, std::int64_t generation) noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot(std::int64_t id,
                                                      std::int64_t generation) const noexcept;
+    AdbChannelSubmission submitAdbChannel(std::int64_t id, std::int64_t generation,
+                                         AdbChannelCommand command) noexcept;
+    std::optional<AdbChannelCompletion> takeAdbChannelCompletion(std::int64_t id,
+                                                               std::int64_t generation) noexcept;
+    std::optional<AdbChannelSnapshot> adbChannelSnapshot(std::int64_t id, std::int64_t generation,
+                                                        std::uint32_t channelId) const noexcept;
 private:
     UsbBackend& backend_;
     mutable std::mutex mutex_;

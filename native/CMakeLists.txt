@@ -46,6 +46,7 @@ add_library(librebug_core STATIC
     protocol/adb_packet.cpp
     protocol/adb_rsa_identity.cpp
     protocol/adb_stream.cpp
+    transport/adb_channel_worker.cpp
     transport/adb_handshake_worker.cpp
     transport/adb_usb_transport.cpp
     transport/usb_session.cpp)

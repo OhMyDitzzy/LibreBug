@@ -109,18 +109,33 @@ AdbStreamError mapPacketError(AdbPacketError error) noexcept {
 
 AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
                              std::uint32_t maxPayload, AdbPacket* output,
-                             std::chrono::milliseconds timeout, bool allowZeroChecksum) {
+                             std::chrono::milliseconds timeout, bool allowZeroChecksum, bool waitForHeader) {
     if (output == nullptr || maxPayload == 0 || maxPayload > kAdbMaxPayload) {
         return AdbStreamError::InvalidArgument;
     }
     output->header = AdbPacketHeader{};
     output->payload.clear();
 
-    transport.setDeadline(std::chrono::steady_clock::now() + timeout);
     std::array<std::uint8_t, kAdbHeaderSize> encodedHeader{};
-    const auto headerResult = readExact(transport, encodedHeader.data(), encodedHeader.size(), true);
+    std::size_t received = 0;
+    if (waitForHeader) {
+        // Idle sessions need no timer. Once USB returns any header bytes, the
+        // remaining frame is bounded. Never read just one byte from a USB packet.
+        transport.setReadDeadline(std::chrono::steady_clock::time_point::max());
+        const auto status = transport.read(encodedHeader.data(), encodedHeader.size(), &received);
+        if (received > encodedHeader.size()) { return AdbStreamError::TransportError; }
+        if (status != AdbIoStatus::Ok) {
+            if (status == AdbIoStatus::Eof && received != 0) { return AdbStreamError::TruncatedHeader; }
+            return mapIoStatus(status);
+        }
+        if (received == 0) { return AdbStreamError::TransportError; }
+    }
+    transport.setReadDeadline(std::chrono::steady_clock::now() + timeout);
+    const auto headerResult = readExact(transport, encodedHeader.data() + received,
+                                        encodedHeader.size() - received, true);
     if (headerResult != AdbStreamError::None) {
-        return headerResult;
+        return received != 0 && headerResult == AdbStreamError::EndOfStream
+            ? AdbStreamError::TruncatedHeader : headerResult;
     }
 
     AdbPacketHeader header;
@@ -160,7 +175,7 @@ AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& pack
         if (mappedError != AdbStreamError::None) {
             return mappedError;
         }
-        transport.setDeadline(std::chrono::steady_clock::now() + timeout);
+        transport.setWriteDeadline(std::chrono::steady_clock::now() + timeout);
         // USB ADB sends the header and payload as separate transfers. Keep the
         // same deadline across both and never send payload after a failed header.
         const auto headerResult = writeAll(transport, encoded.data(), kAdbHeaderSize);

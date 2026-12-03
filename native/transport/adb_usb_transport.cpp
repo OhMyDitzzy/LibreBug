@@ -23,6 +23,7 @@
 #include <libusb.h>
 
 #include <algorithm>
+#include <array>
 #include <condition_variable>
 #include <limits>
 #include <mutex>
@@ -51,76 +52,71 @@ public:
     LibusbBulkTransferBackend(libusb_context* context, libusb_device_handle* handle,
                               unsigned char endpointIn, unsigned char endpointOut) noexcept
         : context_(context), handle_(handle), endpointIn_(endpointIn), endpointOut_(endpointOut) {}
-
     bool start() noexcept override { return context_ != nullptr && handle_ != nullptr; }
-
     int submit(bool write, std::uint8_t* buffer, std::size_t length, unsigned int timeoutMs,
                Completion completion, void* completionContext) noexcept override {
-        if (transfer_ != nullptr || completion == nullptr ||
+        auto& slot = slots_[write ? 1 : 0];
+        if (slot.transfer != nullptr || completion == nullptr ||
             length > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
             return LIBUSB_ERROR_INVALID_PARAM;
         }
-        transfer_ = libusb_alloc_transfer(0);
-        if (transfer_ == nullptr) { return LIBUSB_ERROR_NO_MEM; }
-        completion_ = completion;
-        completionContext_ = completionContext;
-        libusb_fill_bulk_transfer(transfer_, handle_, write ? endpointOut_ : endpointIn_, buffer,
-                                  static_cast<int>(length), &LibusbBulkTransferBackend::completed,
-                                  this, timeoutMs);
-        const int result = libusb_submit_transfer(transfer_);
+        slot.transfer = libusb_alloc_transfer(0);
+        if (slot.transfer == nullptr) { return LIBUSB_ERROR_NO_MEM; }
+        slot.completion = completion;
+        slot.context = completionContext;
+        libusb_fill_bulk_transfer(slot.transfer, handle_, write ? endpointOut_ : endpointIn_, buffer,
+            static_cast<int>(length), &LibusbBulkTransferBackend::completed, &slot, timeoutMs);
+        const int result = libusb_submit_transfer(slot.transfer);
         if (result != LIBUSB_SUCCESS) {
-            libusb_free_transfer(transfer_);
-            transfer_ = nullptr;
-            completion_ = nullptr;
-            completionContext_ = nullptr;
+            libusb_free_transfer(slot.transfer);
+            slot = Slot{};
         }
         return result;
     }
-
     int cancel() noexcept override {
-        return transfer_ == nullptr ? LIBUSB_ERROR_NOT_FOUND : libusb_cancel_transfer(transfer_);
+        int result = LIBUSB_ERROR_NOT_FOUND;
+        for (auto& slot : slots_) {
+            if (slot.transfer != nullptr) { result = libusb_cancel_transfer(slot.transfer); }
+        }
+        return result;
     }
-
     int poll(std::chrono::milliseconds timeout) noexcept override {
         timeval value{};
         value.tv_sec = static_cast<decltype(value.tv_sec)>(timeout.count() / 1000);
         value.tv_usec = static_cast<decltype(value.tv_usec)>((timeout.count() % 1000) * 1000);
         return libusb_handle_events_timeout(context_, &value);
     }
-
     void interrupt() noexcept override {
         if (context_ != nullptr) { libusb_interrupt_event_handler(context_); }
     }
-
-    // Each transfer is freed by its terminal callback before the pump is joined.
     void close() noexcept override {}
-
 private:
+    struct Slot {
+        libusb_transfer* transfer = nullptr;
+        Completion completion = nullptr;
+        void* context = nullptr;
+    };
     static void LIBUSB_CALL completed(libusb_transfer* transfer) noexcept {
-        auto* self = static_cast<LibusbBulkTransferBackend*>(transfer->user_data);
+        auto* slot = static_cast<Slot*>(transfer->user_data);
         const auto actual = transfer->actual_length < 0
             ? std::size_t{0} : static_cast<std::size_t>(transfer->actual_length);
         const auto status = actual <= static_cast<std::size_t>(transfer->length)
             ? mapTransferStatus(transfer->status) : AdbIoStatus::Error;
-        const auto callback = self->completion_;
-        void* context = self->completionContext_;
-        self->transfer_ = nullptr;
-        self->completion_ = nullptr;
-        self->completionContext_ = nullptr;
+        const auto callback = slot->completion;
+        void* context = slot->context;
+        *slot = Slot{};
         libusb_free_transfer(transfer);
         if (callback != nullptr) { callback(context, status, actual); }
     }
-
     libusb_context* context_;
     libusb_device_handle* handle_;
     unsigned char endpointIn_;
     unsigned char endpointOut_;
-    libusb_transfer* transfer_ = nullptr;
-    Completion completion_ = nullptr;
-    void* completionContext_ = nullptr;
+    std::array<Slot, 2> slots_{};
 };
 
 unsigned int timeoutMilliseconds(std::chrono::steady_clock::time_point deadline) noexcept {
+    if (deadline == std::chrono::steady_clock::time_point::max()) { return 0; }
     const auto now = std::chrono::steady_clock::now();
     if (deadline <= now) { return 1; }
     const auto remaining = deadline - now;
@@ -135,23 +131,22 @@ unsigned int timeoutMilliseconds(std::chrono::steady_clock::time_point deadline)
 class AdbUsbTransport::Impl final {
 public:
     using Clock = std::chrono::steady_clock;
-
     Impl(std::unique_ptr<AdbBulkTransferBackend> backend, int endpointIn, int endpointOut,
          std::uint16_t maxPacketSize) noexcept
         : backend_(std::move(backend)), endpointIn_(endpointIn), endpointOut_(endpointOut),
-          maxPacketSize_(maxPacketSize), deadline_(Clock::now() + std::chrono::seconds(30)) {}
-
+          maxPacketSize_(maxPacketSize) {
+        for (auto& lane : lanes_) {
+            lane.owner = this;
+            lane.deadline = Clock::now() + std::chrono::seconds(30);
+        }
+    }
     ~Impl() { close(); }
-
     bool start() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_ || cancelRequested_ || terminalStatus_ != AdbIoStatus::Ok) { return false; }
+        if (stopping_ || terminalStatus_ != AdbIoStatus::Ok) { return false; }
         if (started_) { return true; }
-        if (backend_ == nullptr || maxPacketSize_ == 0 ||
-            endpointIn_ < 0x81 || endpointIn_ > 0x8f ||
-            endpointOut_ < 1 || endpointOut_ > 15 || !backend_->start()) {
-            return false;
-        }
+        if (backend_ == nullptr || maxPacketSize_ == 0 || endpointIn_ < 0x81 || endpointIn_ > 0x8f ||
+            endpointOut_ < 1 || endpointOut_ > 15 || !backend_->start()) { return false; }
         try {
             started_ = true;
             eventThread_ = std::thread([this] { run(); });
@@ -165,108 +160,85 @@ public:
             return false;
         }
     }
-
-    AdbIoStatus read(std::uint8_t* destination, std::size_t requested,
-                     std::size_t* actualLength) noexcept {
-        if (actualLength == nullptr) { return AdbIoStatus::Error; }
-        *actualLength = 0;
+    AdbIoStatus read(std::uint8_t* destination, std::size_t requested, std::size_t* actual) noexcept {
+        if (actual == nullptr) { return AdbIoStatus::Error; }
+        *actual = 0;
         if (requested != 0 && destination == nullptr) { return AdbIoStatus::Error; }
-        std::unique_lock<std::mutex> operation(operationMutex_, std::try_to_lock);
+        std::unique_lock<std::mutex> operation(operations_[0], std::try_to_lock);
         if (!operation.owns_lock()) { return AdbIoStatus::Error; }
         if (!start()) { return unavailableStatus(); }
-        return transfer(false, destination, requested, actualLength);
+        return transfer(false, destination, requested, actual);
     }
-
-    AdbIoStatus write(std::uint8_t* source, std::size_t requested,
-                      std::size_t* actualLength) noexcept {
-        if (actualLength == nullptr) { return AdbIoStatus::Error; }
-        *actualLength = 0;
+    AdbIoStatus write(std::uint8_t* source, std::size_t requested, std::size_t* actual) noexcept {
+        if (actual == nullptr) { return AdbIoStatus::Error; }
+        *actual = 0;
         if (requested != 0 && source == nullptr) { return AdbIoStatus::Error; }
-        std::unique_lock<std::mutex> operation(operationMutex_, std::try_to_lock);
+        std::unique_lock<std::mutex> operation(operations_[1], std::try_to_lock);
         if (!operation.owns_lock()) { return AdbIoStatus::Error; }
         if (!start()) { return unavailableStatus(); }
-        if (requested == 0) { return transfer(true, source, 0, actualLength); }
-
-        std::size_t offset = 0;
-        std::size_t lastTransferLength = 0;
+        if (requested == 0) { return transfer(true, source, 0, actual); }
+        std::size_t offset = 0, lastLength = 0;
         while (offset < requested) {
-            std::size_t actual = 0;
-            lastTransferLength = requested - offset;
-            const auto status = transfer(true, source + offset, lastTransferLength, &actual);
-            if (actual > requested - offset) { return AdbIoStatus::Error; }
-            offset += actual;
-            *actualLength = offset;
+            std::size_t count = 0;
+            lastLength = requested - offset;
+            const auto status = transfer(true, source + offset, lastLength, &count);
+            if (count > requested - offset) { return AdbIoStatus::Error; }
+            offset += count;
+            *actual = offset;
             if (status != AdbIoStatus::Ok) { return status; }
-            if (actual == 0) { return AdbIoStatus::Error; }
+            if (count == 0) { return AdbIoStatus::Error; }
         }
-
-        // A short write has already ended its USB transfer. The final suffix,
-        // rather than the original buffer, determines whether a ZLP is needed.
-        if (lastTransferLength % maxPacketSize_ == 0) {
+        // The completed suffix, not the original buffer, determines the ZLP.
+        if (lastLength % maxPacketSize_ == 0) {
             std::size_t ignored = 0;
             const auto status = transfer(true, nullptr, 0, &ignored, true);
             if (status != AdbIoStatus::Ok) { return status; }
         }
         return AdbIoStatus::Ok;
     }
-
     void cancel() noexcept {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            cancelRequested_ = true;
+            latch(AdbIoStatus::Cancelled);
             changed_.notify_all();
         }
         if (backend_ != nullptr) { backend_->interrupt(); }
     }
-
-    void setDeadline(Clock::time_point deadline) noexcept {
+    void setDeadline(Clock::time_point deadline, int direction = -1) noexcept {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            deadline_ = deadline;
-            if (requestReady_ || pending_) {
-                request_.deadline = std::min(request_.deadline, deadline);
+            for (std::size_t i = 0; i < lanes_.size(); ++i) {
+                if (direction >= 0 && i != static_cast<std::size_t>(direction)) { continue; }
+                auto& lane = lanes_[i];
+                lane.deadline = deadline;
+                if (lane.ready || lane.pending) { lane.request.deadline = std::min(lane.request.deadline, deadline); }
             }
         }
         if (backend_ != nullptr) { backend_->interrupt(); }
     }
-
     void close() noexcept {
         bool join = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (closed_) { return; }
-            if (stopping_) {
-                changed_.wait(lock, [this] { return closed_; });
-                return;
-            }
+            if (stopping_) { changed_.wait(lock, [this] { return closed_; }); return; }
             stopping_ = true;
-            cancelRequested_ = true;
+            latch(AdbIoStatus::Cancelled);
             changed_.notify_all();
             join = started_;
         }
         if (backend_ != nullptr) { backend_->interrupt(); }
-        if (join && eventThread_.joinable() && eventThread_.get_id() != std::this_thread::get_id()) {
-            eventThread_.join();
-        }
-        // A terminal callback wakes the worker, but the worker still needs to
-        // consume its result before the session can destroy this adapter.
-        std::lock_guard<std::mutex> operation(operationMutex_);
+        if (join && eventThread_.joinable()) { eventThread_.join(); }
+        // Both callers must consume their terminal callbacks before USB is released.
+        std::scoped_lock operations(operations_[0], operations_[1]);
         if (backend_ != nullptr) { backend_->close(); }
         std::lock_guard<std::mutex> lock(mutex_);
         started_ = false;
         closed_ = true;
         changed_.notify_all();
     }
-
 private:
-    AdbIoStatus unavailableStatus() noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (terminalStatus_ != AdbIoStatus::Ok) { return terminalStatus_; }
-        return stopping_ || cancelRequested_ ? AdbIoStatus::Cancelled : AdbIoStatus::Error;
-    }
-
     struct Request {
-        bool write = false;
         std::uint8_t* buffer = nullptr;
         std::size_t requested = 0;
         std::size_t actual = 0;
@@ -274,150 +246,125 @@ private:
         Clock::time_point deadline{};
         bool done = false;
     };
-
+    struct Lane {
+        Impl* owner = nullptr;
+        Request request;
+        Clock::time_point deadline{};
+        bool ready = false;
+        bool pending = false;
+    };
+    void latch(AdbIoStatus status) noexcept {
+        if (terminalStatus_ == AdbIoStatus::Ok) { terminalStatus_ = status; }
+    }
+    AdbIoStatus unavailableStatus() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return terminalStatus_ != AdbIoStatus::Ok ? terminalStatus_ : AdbIoStatus::Error;
+    }
     AdbIoStatus transfer(bool write, std::uint8_t* buffer, std::size_t requested,
-                         std::size_t* actualLength, bool sendZeroLength = false) noexcept {
-        if (actualLength == nullptr) { return AdbIoStatus::Error; }
-        *actualLength = 0;
+                         std::size_t* actual, bool zlp = false) noexcept {
+        *actual = 0;
         if ((requested != 0 && buffer == nullptr) ||
-            requested > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-            return AdbIoStatus::Error;
-        }
+            requested > static_cast<std::size_t>(std::numeric_limits<int>::max())) { return AdbIoStatus::Error; }
         std::unique_lock<std::mutex> lock(mutex_);
         if (terminalStatus_ != AdbIoStatus::Ok) { return terminalStatus_; }
-        if (stopping_ || cancelRequested_) { return AdbIoStatus::Cancelled; }
-        if (!started_) { return AdbIoStatus::Error; }
-        if (requested == 0 && !sendZeroLength) { return AdbIoStatus::Ok; }
-        if (requestReady_ || pending_) { return AdbIoStatus::Error; }
-        if (Clock::now() >= deadline_) {
-            terminalStatus_ = AdbIoStatus::Timeout;
+        if (!started_ || stopping_) { return AdbIoStatus::Cancelled; }
+        if (requested == 0 && !zlp) { return AdbIoStatus::Ok; }
+        auto& lane = lanes_[write ? 1 : 0];
+        if (lane.ready || lane.pending) { return AdbIoStatus::Error; }
+        if (Clock::now() >= lane.deadline) {
+            latch(AdbIoStatus::Timeout);
+            changed_.notify_all();
+            backend_->interrupt();
             return terminalStatus_;
         }
-
-        request_ = Request{};
-        request_.write = write;
-        request_.buffer = buffer;
-        request_.requested = requested;
-        request_.deadline = std::min(deadline_, Clock::now() + std::chrono::seconds(30));
-        requestReady_ = true;
+        lane.request = Request{};
+        lane.request.buffer = buffer;
+        lane.request.requested = requested;
+        lane.request.deadline = lane.deadline;
+        lane.ready = true;
         changed_.notify_all();
         backend_->interrupt();
-
-        // The submitted transfer borrows this buffer until the event callback
-        // is terminal, including when cancellation races with caller teardown.
-        changed_.wait(lock, [this] { return request_.done; });
-        *actualLength = request_.actual;
-        return request_.status;
+        changed_.wait(lock, [&lane] { return lane.request.done; });
+        *actual = lane.request.actual;
+        return lane.request.status;
     }
-
     static void completion(void* context, AdbIoStatus status, std::size_t actual) noexcept {
-        static_cast<Impl*>(context)->complete(status, actual);
+        auto& lane = *static_cast<Lane*>(context);
+        lane.owner->complete(lane, status, actual);
     }
-
-    void complete(AdbIoStatus status, std::size_t actual) noexcept {
+    void complete(Lane& lane, AdbIoStatus status, std::size_t actual) noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!pending_) { return; }
-        request_.actual = actual <= request_.requested ? actual : 0;
-        request_.status = actual <= request_.requested ? status : AdbIoStatus::Error;
-        if (failed_) { request_.status = AdbIoStatus::Error; }
-        if (request_.status == AdbIoStatus::Ok && request_.requested != 0 && actual == 0) {
-            request_.status = AdbIoStatus::Error;
+        if (!lane.pending) { return; }
+        auto& request = lane.request;
+        request.actual = actual <= request.requested ? actual : 0;
+        if (actual > request.requested || (status == AdbIoStatus::Ok && request.requested != 0 && actual == 0)) {
+            status = AdbIoStatus::Error;
         }
-        if (timeoutIssued_ && (request_.status == AdbIoStatus::Cancelled ||
-                              request_.status == AdbIoStatus::Ok)) {
-            request_.status = AdbIoStatus::Timeout;
-        }
-        if (request_.status != AdbIoStatus::Ok) { terminalStatus_ = request_.status; }
-        request_.done = true;
-        pending_ = false;
-        cancelIssued_ = false;
-        timeoutIssued_ = false;
+        if (status != AdbIoStatus::Ok) { latch(status); }
+        request.status = terminalStatus_ != AdbIoStatus::Ok ? terminalStatus_ : status;
+        request.done = true;
+        lane.pending = false;
         changed_.notify_all();
     }
-
-    void finishWithoutTransfer(AdbIoStatus status) noexcept {
-        terminalStatus_ = status;
-        request_.status = status;
-        request_.actual = 0;
-        request_.done = true;
-        requestReady_ = false;
+    void finishWithoutTransfer(Lane& lane, AdbIoStatus status) noexcept {
+        latch(status);
+        lane.request.status = terminalStatus_;
+        lane.request.actual = 0;
+        lane.request.done = true;
+        lane.ready = false;
         changed_.notify_all();
     }
-
     void run() noexcept {
+        bool cancellationIssued = false;
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 changed_.wait_for(lock, std::chrono::milliseconds(10), [this] {
-                    return requestReady_ || stopping_ || cancelRequested_;
+                    return lanes_[0].ready || lanes_[1].ready || terminalStatus_ != AdbIoStatus::Ok;
                 });
-                if (requestReady_ && !pending_) {
-                    requestReady_ = false;
-                    if (stopping_ || cancelRequested_) {
-                        finishWithoutTransfer(AdbIoStatus::Cancelled);
-                    } else if (Clock::now() >= request_.deadline) {
-                        finishWithoutTransfer(AdbIoStatus::Timeout);
-                    } else {
-                        const unsigned int timeout = timeoutMilliseconds(request_.deadline);
-                        const int result = backend_->submit(request_.write, request_.buffer,
-                            request_.requested, timeout, &completion, this);
-                        if (result == 0) {
-                            pending_ = true;
-                        } else {
-                            finishWithoutTransfer(result == LIBUSB_ERROR_NO_DEVICE
-                                ? AdbIoStatus::Detached : AdbIoStatus::Error);
+                for (std::size_t i = 0; i < lanes_.size(); ++i) {
+                    auto& lane = lanes_[i];
+                    if (lane.ready) {
+                        if (terminalStatus_ != AdbIoStatus::Ok) { finishWithoutTransfer(lane, terminalStatus_); }
+                        else if (Clock::now() >= lane.request.deadline) { finishWithoutTransfer(lane, AdbIoStatus::Timeout); }
+                        else {
+                            lane.ready = false;
+                            const int result = backend_->submit(i == 1, lane.request.buffer, lane.request.requested,
+                                timeoutMilliseconds(lane.request.deadline), &completion, &lane);
+                            if (result == 0) { lane.pending = true; }
+                            else { finishWithoutTransfer(lane, result == LIBUSB_ERROR_NO_DEVICE ? AdbIoStatus::Detached : AdbIoStatus::Error); }
                         }
                     }
+                    if (lane.pending && Clock::now() >= lane.request.deadline) { latch(AdbIoStatus::Timeout); }
                 }
-                if (pending_ && !cancelIssued_ &&
-                    (stopping_ || cancelRequested_ || Clock::now() >= request_.deadline)) {
-                    if (!stopping_ && !cancelRequested_ && Clock::now() >= request_.deadline) {
-                        timeoutIssued_ = true;
+                if (terminalStatus_ != AdbIoStatus::Ok) {
+                    if (!cancellationIssued && (lanes_[0].pending || lanes_[1].pending)) {
+                        backend_->cancel();
+                        cancellationIssued = true;
                     }
-                    backend_->cancel();
-                    cancelIssued_ = true;
+                    if (!lanes_[0].pending && !lanes_[1].pending && !lanes_[0].ready && !lanes_[1].ready) { break; }
                 }
-                if ((stopping_ || cancelRequested_) && !pending_ && !requestReady_) { break; }
             }
-
             const int result = backend_->poll(std::chrono::milliseconds(10));
             if (result != 0 && result != LIBUSB_ERROR_INTERRUPTED) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                failed_ = true;
-                terminalStatus_ = AdbIoStatus::Error;
-                cancelRequested_ = true;
-                if (pending_ && !cancelIssued_) {
-                    backend_->cancel();
-                    cancelIssued_ = true;
-                } else if (!pending_ && requestReady_) {
-                    finishWithoutTransfer(AdbIoStatus::Error);
-                }
+                latch(AdbIoStatus::Error);
                 changed_.notify_all();
             }
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (requestReady_) { finishWithoutTransfer(AdbIoStatus::Cancelled); }
     }
-
     std::unique_ptr<AdbBulkTransferBackend> backend_;
     int endpointIn_;
     int endpointOut_;
     std::uint16_t maxPacketSize_;
-    std::mutex operationMutex_;
+    std::array<std::mutex, 2> operations_;
     std::mutex mutex_;
     std::condition_variable changed_;
     std::thread eventThread_;
-    Request request_;
-    Clock::time_point deadline_;
+    std::array<Lane, 2> lanes_{};
     AdbIoStatus terminalStatus_ = AdbIoStatus::Ok;
     bool started_ = false;
     bool stopping_ = false;
-    bool failed_ = false;
-    bool requestReady_ = false;
-    bool pending_ = false;
-    bool cancelRequested_ = false;
-    bool cancelIssued_ = false;
-    bool timeoutIssued_ = false;
     bool closed_ = false;
 };
 
@@ -461,6 +408,13 @@ void AdbUsbTransport::cancel() noexcept { if (impl_ != nullptr) { impl_->cancel(
 
 void AdbUsbTransport::setDeadline(std::chrono::steady_clock::time_point deadline) noexcept {
     if (impl_ != nullptr) { impl_->setDeadline(deadline); }
+}
+
+void AdbUsbTransport::setReadDeadline(std::chrono::steady_clock::time_point deadline) noexcept {
+    if (impl_ != nullptr) { impl_->setDeadline(deadline, 0); }
+}
+void AdbUsbTransport::setWriteDeadline(std::chrono::steady_clock::time_point deadline) noexcept {
+    if (impl_ != nullptr) { impl_->setDeadline(deadline, 1); }
 }
 
 void AdbUsbTransport::close() noexcept { if (impl_ != nullptr) { impl_->close(); } }

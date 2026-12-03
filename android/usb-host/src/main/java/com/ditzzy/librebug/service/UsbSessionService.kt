@@ -75,7 +75,7 @@ class UsbSessionService : Service() {
                 HANDSHAKE_READY -> {
                     controller.adbHandshake(current.generation, AdbHandshakePhase.READY)
                     notifyHandshake(HANDSHAKE_READY, getString(R.string.usb_adb_ready))
-                    pollingLease = null
+                    main.postDelayed(this, HANDSHAKE_POLL_INTERVAL_MS)
                 }
                 HANDSHAKE_CANCELLED -> {
                     controller.adbHandshake(current.generation, AdbHandshakePhase.CANCELLED)
@@ -84,7 +84,7 @@ class UsbSessionService : Service() {
                 else -> {
                     controller.adbHandshake(current.generation, AdbHandshakePhase.FAILED)
                     val details = NativeUsbSession.adbHandshakeFailureDetails(current.id, current.generation)
-                    Log.e(TAG, "ADB handshake failed generation=${current.generation} details=$details")
+                    Log.e(TAG, "ADB connection failed generation=${current.generation} details=$details")
                     notifyHandshake(HANDSHAKE_FAILED, getString(R.string.usb_adb_handshake_failed))
                     pollingLease = null
                 }

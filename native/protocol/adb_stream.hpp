@@ -52,7 +52,11 @@ public:
     // A session may cancel the event pump while a protocol worker is blocked.
     // Implementations that do not own asynchronous work can keep the default.
     virtual void cancel() noexcept {}
+    // True requires one concurrent reader/writer and independent direction deadlines.
+    virtual bool supportsConcurrentReadWrite() const noexcept { return false; }
     virtual void setDeadline(std::chrono::steady_clock::time_point) noexcept {}
+    virtual void setReadDeadline(std::chrono::steady_clock::time_point deadline) noexcept { setDeadline(deadline); }
+    virtual void setWriteDeadline(std::chrono::steady_clock::time_point deadline) noexcept { setDeadline(deadline); }
 };
 
 enum class AdbStreamError {
@@ -76,10 +80,12 @@ enum class AdbStreamError {
     PacketError,
 };
 
+// waitForHeader is for an idle authenticated session. The owner must separately
+// enforce OPEN/ACK/close deadlines and cancel the transport when they expire.
 AdbStreamError readAdbPacket(AdbByteTransport& transport, bool checksumEnabled,
                              std::uint32_t maxPayload, AdbPacket* output,
                              std::chrono::milliseconds timeout = std::chrono::seconds(30),
-                             bool allowZeroChecksum = false);
+                             bool allowZeroChecksum = false, bool waitForHeader = false);
 AdbStreamError writeAdbPacket(AdbByteTransport& transport, const AdbPacket& packet,
                               bool checksumEnabled,
                               std::chrono::milliseconds timeout = std::chrono::seconds(30));
