@@ -85,6 +85,10 @@ class UsbHostController private constructor(private val context: Context) {
     }
 
     fun refresh() {
+        refreshDevices()
+    }
+
+    private fun refreshDevices(): List<UsbDevice>? {
         try {
             val devices = manager.deviceList.values.toList()
             attachments.retainPresent(devices.map { it.deviceName }.toSet())
@@ -109,10 +113,28 @@ class UsbHostController private constructor(private val context: Context) {
                 Log.w(TAG, "Selected interface disappeared device=${selected.deviceName} interface=${selected.spec.number} protocol=${selected.spec.protocol.label}")
                 disconnect(context.getString(R.string.usb_interface_disappeared), detached = true)
             }
+            return devices
         } catch (error: RuntimeException) {
             Log.e(TAG, "USB enumeration failed", error)
             if (state.value.canConnect) lifecycle.failCurrent(context.getString(R.string.usb_enumeration_failed))
+            return null
         }
+    }
+
+    fun runAdbDevices(input: String): Boolean {
+        val request = parseConsoleInput(input) as? ConsoleInput.Devices ?: return false
+        if (state.value.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return false
+        if (!state.value.hostSupported) return lifecycle.recordDeviceList(input, "", context.getString(R.string.usb_host_unavailable))
+        val devices = refreshDevices() ?: return lifecycle.recordDeviceList(input, "",
+            context.getString(R.string.usb_enumeration_failed))
+        val snapshot = state.value
+        val names = snapshot.devices.filter { it.spec.protocol == UsbProtocol.ADB }.map { it.deviceName }.toSet()
+        val access = devices.filter { it.deviceName in names }.associate { device ->
+            val permitted = try { manager.hasPermission(device) } catch (_: RuntimeException) { false }
+            val serial = if (permitted) try { device.serialNumber } catch (_: RuntimeException) { null } else null
+            device.deviceName to AdbUsbAccess(permitted, serial)
+        }
+        return lifecycle.recordDeviceList(input, formatAdbDevices(snapshot, access, request.longFormat))
     }
 
     fun connect(candidate: UsbCandidate) {

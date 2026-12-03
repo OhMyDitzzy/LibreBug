@@ -225,6 +225,10 @@ class MainActivity : ComponentActivity() {
         message = null
         when (val request = parseConsoleInput(input)) {
             null -> message = getString(R.string.console_invalid_command)
+            is ConsoleInput.Devices -> {
+                if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
+                if (!controller.runAdbDevices(input)) message = getString(R.string.console_not_ready)
+            }
             is ConsoleInput.Execute -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
                 if (!controller.runAdbCommand(request.input)) message = getString(R.string.console_not_ready)

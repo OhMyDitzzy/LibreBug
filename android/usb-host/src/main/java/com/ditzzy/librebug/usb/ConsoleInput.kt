@@ -21,6 +21,7 @@
 package com.ditzzy.librebug.usb
 
 sealed interface ConsoleInput {
+    data class Devices(val longFormat: Boolean = false) : ConsoleInput
     data class Execute(val input: String) : ConsoleInput
     data class Push(val remotePath: String, val localPath: String? = null) : ConsoleInput
     data class Pull(val remotePath: String) : ConsoleInput
@@ -32,6 +33,8 @@ fun parseConsoleInput(input: String): ConsoleInput? {
     if (parseAdbConsoleInput(input) != null) return ConsoleInput.Execute(input)
     val args = consoleArguments(input) ?: return null
     return when {
+        args == listOf("adb", "devices") -> ConsoleInput.Devices()
+        args == listOf("adb", "devices", "-l") -> ConsoleInput.Devices(longFormat = true)
         args.size == 4 && args.take(2) == listOf("adb", "push") && validAdbTransferPath(args[3]) &&
             (args[2] == "@file" || validManualSourcePath(args[2])) ->
             ConsoleInput.Push(args[3], args[2].takeUnless { it == "@file" })

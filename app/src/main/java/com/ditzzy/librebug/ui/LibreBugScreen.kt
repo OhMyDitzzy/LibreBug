@@ -210,7 +210,8 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
         AdbOperationPhase.FAILED -> "FAILED"
         AdbOperationPhase.CANCELLED -> "CANCELLED"
         AdbOperationPhase.CANCELLING -> stringResource(R.string.console_cancelling)
-        AdbOperationPhase.COMPLETE -> if (transfer || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
+        AdbOperationPhase.COMPLETE -> if (operation.isLocal) stringResource(R.string.console_done)
+        else if (transfer || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
             "OKAY" else operation.message.orEmpty()
         AdbOperationPhase.RUNNING -> if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
             stringResource(R.string.console_finalizing)
@@ -254,6 +255,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                             onDrop: (DragEvent) -> Boolean, active: Boolean, cancelling: Boolean,
                             compact: Boolean, onCancel: () -> Unit) {
     val focusManager = LocalFocusManager.current
+    val canRun = !active && (enabled || parseConsoleInput(input) is ConsoleInput.Devices)
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
     var commandFocused by remember { mutableStateOf(false) }
@@ -278,7 +280,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Shell" to "adb shell id", "Push" to "adb push @file /sdcard/Download/file.bin",
+            listOf("Devices" to "adb devices", "Shell" to "adb shell id", "Push" to "adb push @file /sdcard/Download/file.bin",
                 "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot").forEach { (label, command) ->
                 SuggestionChip(onClick = { onInput(command) }, label = { Text(label) }, enabled = !active && !preparing)
             }
@@ -297,7 +299,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                     placeholder = { Text("adb shell id") },
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
                         autoCorrectEnabled = false, imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (enabled && !preparing) onRun() }),
+                    keyboardActions = KeyboardActions(onSend = { if (canRun && !preparing) onRun() }),
                     shape = RoundedCornerShape(10.dp))
                 if (attachment != null) InputChip(selected = true, onClick = onRemove,
                     shape = RoundedCornerShape(8.dp), enabled = !active && !preparing,
@@ -315,7 +317,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (active) OutlinedButton(onClick = onCancel, enabled = !cancelling) {
                         Text(stringResource(UsbR.string.usb_cancel))
-                    } else Button(onClick = onRun, enabled = enabled && !preparing && input.isNotBlank()) {
+                    } else Button(onClick = onRun, enabled = canRun && !preparing && input.isNotBlank()) {
                         Icon(painterResource(R.drawable.ic_send), null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.console_run))

@@ -57,6 +57,18 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         uiState = state.value.copy(adbHistory = emptyList(), adbOperation = active)
     }
 
+    fun recordDeviceList(input: String, stdout: String, error: String? = null): Boolean {
+        if (parseConsoleInput(input) !is ConsoleInput.Devices || nextOperationId == Long.MAX_VALUE ||
+            state.value.adbOperation?.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return false
+        // A host-side snapshot needs no authenticated session and does not advance its generation.
+        uiState = state.value.copy(adbOperation = AdbConsoleOperation(
+            operationId = nextOperationId++, input = input, isLocal = true,
+            phase = if (error == null) AdbOperationPhase.COMPLETE else AdbOperationPhase.FAILED,
+            stdout = stdout.take(32768), stderr = error.orEmpty().take(4096),
+            outputTruncated = stdout.length > 32768 || error.orEmpty().length > 4096))
+        return true
+    }
+
     fun devices(candidates: List<UsbCandidate>) {
         uiState = state.value.copy(devices = candidates)
     }

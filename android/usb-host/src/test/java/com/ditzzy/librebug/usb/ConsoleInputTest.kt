@@ -24,6 +24,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConsoleInputTest {
+    @Test fun devicesCommandsAreLocalAndAcceptOnlyTheLongListingFlag() {
+        assertEquals(ConsoleInput.Devices(), parseConsoleInput("adb devices"))
+        assertEquals(ConsoleInput.Devices(true), parseConsoleInput("  adb\tdevices -l  "))
+        assertNull(parseAdbConsoleInput("adb devices"))
+        for (input in listOf("adb devices -a", "adb devices --long", "adb devices -l extra", "adb devices -l -l",
+                "adb devices | cat", "adb devices; reboot", "adb devices\nadb reboot", "adb devices\u0000")) {
+            assertNull(input, parseConsoleInput(input))
+        }
+    }
+
     @Test fun transferCommandsUseAnExplicitAttachmentAndPreserveQuotedPaths() {
         assertEquals(ConsoleInput.Push("/sdcard/a b.zip"), parseConsoleInput("adb push @file \"/sdcard/a b.zip\""))
         assertEquals(ConsoleInput.Pull("/sdcard/a b.zip"), parseConsoleInput("adb pull '/sdcard/a b.zip'"))
