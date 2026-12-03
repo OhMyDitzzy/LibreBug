@@ -213,11 +213,15 @@ class UsbHostController private constructor(private val context: Context) {
 
     fun isValidTransferPath(path: String): Boolean = validAdbTransferPath(path)
 
-    fun runAdbTransfer(kind: AdbOperationKind, uri: Uri, remotePath: String, generation: Long, displayName: String = "file"): Boolean {
+    fun runAdbTransfer(kind: AdbOperationKind, uri: Uri, remotePath: String, generation: Long,
+                       displayName: String = "file", localPath: String? = null): Boolean {
         if (!lifecycle.isCurrent(generation) || !validAdbTransferPath(remotePath) || uri.scheme != "content") return false
         if (kind != AdbOperationKind.SYNC_PUSH && kind != AdbOperationKind.SYNC_PULL) return false
+        if (localPath != null && (kind != AdbOperationKind.SYNC_PUSH || !validManualSourcePath(localPath))) return false
+        val command = if (kind == AdbOperationKind.SYNC_PUSH)
+            "adb push ${localPath?.let(::quoteConsoleArgument) ?: "@file"}" else "adb pull"
         return startAdbRequest(AdbConsoleCommand.Transfer(kind, uri, remotePath, consoleDisplayName(displayName)),
-            "${if (kind == AdbOperationKind.SYNC_PUSH) "adb push @file" else "adb pull"} ${quoteConsoleArgument(remotePath)}")
+            "$command ${quoteConsoleArgument(remotePath)}")
     }
 
     private fun startAdbRequest(command: AdbConsoleCommand, input: String): Boolean {

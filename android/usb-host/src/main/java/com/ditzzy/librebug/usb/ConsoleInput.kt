@@ -22,7 +22,7 @@ package com.ditzzy.librebug.usb
 
 sealed interface ConsoleInput {
     data class Execute(val input: String) : ConsoleInput
-    data class Push(val remotePath: String) : ConsoleInput
+    data class Push(val remotePath: String, val localPath: String? = null) : ConsoleInput
     data class Pull(val remotePath: String) : ConsoleInput
 }
 
@@ -32,12 +32,36 @@ fun parseConsoleInput(input: String): ConsoleInput? {
     if (parseAdbConsoleInput(input) != null) return ConsoleInput.Execute(input)
     val args = consoleArguments(input) ?: return null
     return when {
-        args.size == 4 && args.take(3) == listOf("adb", "push", "@file") && validAdbTransferPath(args[3]) ->
-            ConsoleInput.Push(args[3])
+        args.size == 4 && args.take(2) == listOf("adb", "push") && validAdbTransferPath(args[3]) &&
+            (args[2] == "@file" || validManualSourcePath(args[2])) ->
+            ConsoleInput.Push(args[3], args[2].takeUnless { it == "@file" })
         args.size == 3 && args.take(2) == listOf("adb", "pull") && validAdbTransferPath(args[2]) ->
             ConsoleInput.Pull(args[2])
         else -> null
     }
+}
+
+internal fun validManualSourcePath(path: String): Boolean =
+    path.startsWith('/') && path.toByteArray(Charsets.UTF_8).let {
+        it.size <= 4095 && it.toString(Charsets.UTF_8) == path
+    } && path.none { it.isISOControl() || it == '\u2028' || it == '\u2029' } &&
+        path.substring(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
+
+// Resolve only known shared-storage aliases. This never infers a disk path from a document URI.
+fun manualStorageDocumentId(path: String, primaryStorageRoot: String): String? {
+    if (!validManualSourcePath(path)) return null
+    val primary = listOf("/sdcard", "/storage/self/primary", primaryStorageRoot.trimEnd('/'))
+        .firstOrNull { it.length > 1 && path.startsWith("$it/") }
+    if (primary != null) return "primary:${path.substring(primary.length + 1)}"
+    val removable = Regex("^/storage/([0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})/(.+)$").matchEntire(path) ?: return null
+    return "${removable.groupValues[1]}:${removable.groupValues[2]}"
+}
+
+fun resolvePushDestination(remotePath: String, fileName: String): String? {
+    if (!validAdbTransferPath(remotePath)) return null
+    if (!remotePath.endsWith('/')) return remotePath
+    if (fileName.isEmpty() || fileName == "." || fileName == ".." || '/' in fileName) return null
+    return "$remotePath$fileName".takeIf(::validAdbTransferPath)
 }
 
 private fun consoleArguments(input: String): List<String>? {

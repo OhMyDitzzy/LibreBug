@@ -62,7 +62,8 @@ import com.ditzzy.librebug.usb.*
 import java.util.Locale
 import com.ditzzy.librebug.usbhost.R as UsbR
 
-data class ConsoleAttachment(val uri: String, val name: String, val generation: Long, val fromDrop: Boolean = false)
+data class ConsoleAttachment(val uri: String, val name: String, val generation: Long,
+                             val fromDrop: Boolean = false, val fileName: String = name)
 
 @Composable
 fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (String) -> Unit,
