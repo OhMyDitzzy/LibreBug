@@ -1,0 +1,20 @@
+<!--
+Copyright (C) 2026 OhMyDitzzy & LibreBug contributors.
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This file is part of LibreBug.
+
+LibreBug is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+LibreBug is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72"><defs><clipPath id="mask"><rect x="18" y="18" width="72" height="72" rx="18"/></clipPath></defs><g clip-path="url(#mask)"><path fill="#00658C" d="M0 0H108V108H0Z"/><path d="M47,31 L43,26 M61,31 L65,26" fill="none" stroke="#C4E8FF" stroke-width="4.5" stroke-linecap="round" /><path d="M40,49 L33,43 H30 M39,58 H28 M42,67 L35,74 H32 M68,49 L75,43 H78 M69,58 H80 M66,67 L73,74 H76" fill="none" stroke="#C4E8FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" /><path fill="#C4E8FF" d="M44,38 C44,32.5 48.5,28 54,28 C59.5,28 64,32.5 64,38 Z" /><path fill="#FFFFFF" fill-rule="evenodd" d="M43,42 H65 C67.2,42 69,43.8 69,46 V61 C69,70.4 62.3,77 54,77 C45.7,77 39,70.4 39,61 V46 C39,43.8 40.8,42 43,42 Z M46.2,49.6 C46.9,48.9 48.1,48.9 48.8,49.6 L54,54.8 C54.7,55.5 54.7,56.5 54,57.2 L48.8,62.4 C48.1,63.1 46.9,63.1 46.2,62.4 C45.5,61.7 45.5,60.5 46.2,59.8 L50,56 L46.2,52.2 C45.5,51.5 45.5,50.3 46.2,49.6 Z M58,60 H62 C63.1,60 64,60.9 64,62 C64,63.1 63.1,64 62,64 H58 C56.9,64 56,63.1 56,62 C56,60.9 56.9,60 58,60 Z" /></g></svg>
