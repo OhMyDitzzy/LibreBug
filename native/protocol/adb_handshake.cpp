@@ -45,16 +45,19 @@ bool validCStringPayload(const std::vector<std::uint8_t>& payload) noexcept {
     return std::find(payload.begin(), payload.end() - 1, 0) == payload.end() - 1;
 }
 
-bool validTransportBanner(const std::vector<std::uint8_t>& payload) noexcept {
+bool validBannerEncoding(const std::vector<std::uint8_t>& payload) noexcept {
     // ADB banners are length-delimited bytes; adbd sends no terminator, though older peers may.
     if (payload.empty() || payload.size() > kAdbPreConnectPayloadLimit) { return false; }
     auto end = payload.end();
     if (payload.back() == 0) { --end; }
-    if (end == payload.begin() || !std::all_of(payload.begin(), end, [](std::uint8_t value) {
-            return value >= 0x20 && value != 0x7f;
-        })) {
-        return false;
-    }
+    return end != payload.begin() && std::all_of(payload.begin(), end, [](std::uint8_t value) {
+        return value >= 0x20 && value != 0x7f;
+    });
+}
+
+bool validTransportBanner(const std::vector<std::uint8_t>& payload) noexcept {
+    auto end = payload.end();
+    if (payload.back() == 0) { --end; }
     const auto separator = std::find(payload.begin(), end, static_cast<std::uint8_t>(':'));
     if (separator == payload.begin() || separator == end || separator + 1 == end || *(separator + 1) != ':') {
         return false;
@@ -117,7 +120,7 @@ AdbHandshakeError AdbHandshake::receive(const AdbPacket& packet,
             return fail(AdbHandshakeError::UnsupportedPeerVersion);
         if (packet.header.arg1 == 0)
             return fail(AdbHandshakeError::InvalidPeerPayloadLimit);
-        if (!validCStringPayload(packet.payload))
+        if (!validBannerEncoding(packet.payload))
             return fail(AdbHandshakeError::InvalidPeerBannerEncoding);
         if (!validTransportBanner(packet.payload))
             return fail(AdbHandshakeError::InvalidPeerBannerType);
