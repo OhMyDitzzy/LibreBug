@@ -71,7 +71,7 @@ AdbPacket peerConnect(std::uint32_t version = librebug::kAdbProtocolVersion,
     packet.header.command = AdbCommand::Connect;
     packet.header.arg0 = version;
     packet.header.arg1 = maxPayload;
-    packet.payload = {'d', 'e', 'v', 'i', 'c', 'e', ':', ':', 't', 'e', 's', 't', 0};
+    packet.payload = {'d', 'e', 'v', 'i', 'c', 'e', ':', ':', 't', 'e', 's', 't'};
     packet.header.dataLength = static_cast<std::uint32_t>(packet.payload.size());
     return packet;
 }
@@ -94,7 +94,7 @@ void testConnectAndSignatureFlow() {
     CHECK(outbound.size() == 1 && outbound[0].header.command == AdbCommand::Connect);
     CHECK(outbound[0].header.arg0 == librebug::kAdbProtocolVersion);
     CHECK(outbound[0].header.arg1 == librebug::kAdbMaxPayload);
-    CHECK(outbound[0].payload.back() == 0);
+    CHECK(outbound[0].payload.back() != 0);
     CHECK(handshake.checksumEnabled());
 
     CHECK(handshake.receive(authToken(), &outbound) == AdbHandshakeError::None);
@@ -104,7 +104,9 @@ void testConnectAndSignatureFlow() {
     CHECK(handshake.state() == AdbHandshakeState::AwaitingAuthResult);
     CHECK(identity.signCalls == 1 && identity.publicKeyCalls == 0);
 
-    CHECK(handshake.receive(peerConnect(), &outbound) == AdbHandshakeError::None);
+    const auto peer = peerConnect();
+    CHECK(peer.payload.back() != 0);
+    CHECK(handshake.receive(peer, &outbound) == AdbHandshakeError::None);
     CHECK(outbound.empty());
     CHECK(handshake.state() == AdbHandshakeState::Ready);
     CHECK(handshake.negotiatedVersion() == librebug::kAdbProtocolVersion);

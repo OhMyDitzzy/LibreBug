@@ -46,11 +46,17 @@ bool validCStringPayload(const std::vector<std::uint8_t>& payload) noexcept {
 }
 
 bool validTransportBanner(const std::vector<std::uint8_t>& payload) noexcept {
-    if (!validCStringPayload(payload)) { return false; }
-    const auto end = payload.end() - 1;
+    // ADB banners are length-delimited bytes; adbd sends no terminator, though older peers may.
+    if (payload.empty() || payload.size() > kAdbPreConnectPayloadLimit) { return false; }
+    auto end = payload.end();
+    if (payload.back() == 0) { --end; }
+    if (end == payload.begin() || !std::all_of(payload.begin(), end, [](std::uint8_t value) {
+            return value >= 0x20 && value != 0x7f;
+        })) {
+        return false;
+    }
     const auto separator = std::find(payload.begin(), end, static_cast<std::uint8_t>(':'));
-    if (separator == payload.begin() || separator == end || separator + 1 == end ||
-        *(separator + 1) != ':') {
+    if (separator == payload.begin() || separator == end || separator + 1 == end || *(separator + 1) != ':') {
         return false;
     }
     return std::all_of(payload.begin(), separator, [](std::uint8_t value) {
@@ -71,8 +77,8 @@ AdbHandshakeError AdbHandshake::start(std::vector<AdbPacket>* outbound) {
     outbound->clear();
     if (state_ != AdbHandshakeState::Idle) { return AdbHandshakeError::InvalidState; }
 
-    constexpr std::array<std::uint8_t, 15> banner{
-        'h', 'o', 's', 't', ':', ':', 'L', 'i', 'b', 'r', 'e', 'B', 'u', 'g', 0
+    constexpr std::array<std::uint8_t, 14> banner{
+        'h', 'o', 's', 't', ':', ':', 'L', 'i', 'b', 'r', 'e', 'B', 'u', 'g'
     };
     std::vector<std::uint8_t> payload(banner.begin(), banner.end());
     outbound->push_back(makePacket(AdbCommand::Connect, kAdbProtocolVersion,
