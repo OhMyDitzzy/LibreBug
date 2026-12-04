@@ -242,6 +242,16 @@ jint startFastbootGetvar(JNIEnv* env, jobject, jlong id, jlong generation, jbyte
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
+jint startFastbootReboot(JNIEnv*, jobject, jlong id, jlong generation, jint target) noexcept {
+    if (target < 0 || target > static_cast<jint>(librebug::FastbootRebootTarget::Fastbootd)) {
+        return LIBUSB_ERROR_INVALID_PARAM;
+    }
+    try {
+        return librebug::usbSessions().startFastbootReboot(id, generation,
+            static_cast<librebug::FastbootRebootTarget>(target));
+    } catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
 jint cancelAdbOperation(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
     try { return librebug::usbSessions().cancelAdbOperation(id, generation); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
@@ -268,9 +278,15 @@ jbyteArray adbOperationSnapshot(JNIEnv* env, jobject, jlong id, jlong generation
         putLittleEndian32(encoded.data() + 36, static_cast<std::uint32_t>(snapshot.stdoutBytes.size()));
         putLittleEndian32(encoded.data() + 40, static_cast<std::uint32_t>(snapshot.stderrBytes.size()));
         putLittleEndian32(encoded.data() + 44, static_cast<std::uint32_t>(snapshot.kind));
-        putLittleEndian32(encoded.data() + 48, static_cast<std::uint32_t>(snapshot.rebootTarget));
-        putLittleEndian32(encoded.data() + 52, static_cast<std::uint32_t>(snapshot.rebootDelivery));
-        putLittleEndian32(encoded.data() + 56, static_cast<std::uint32_t>(snapshot.rebootObservation));
+        if (snapshot.kind == librebug::AdbOperationKind::FastbootReboot) {
+            putLittleEndian32(encoded.data() + 48, static_cast<std::uint32_t>(snapshot.fastbootRebootTarget));
+            putLittleEndian32(encoded.data() + 52, static_cast<std::uint32_t>(snapshot.fastbootCommandDelivery));
+            putLittleEndian32(encoded.data() + 56, 0);
+        } else {
+            putLittleEndian32(encoded.data() + 48, static_cast<std::uint32_t>(snapshot.rebootTarget));
+            putLittleEndian32(encoded.data() + 52, static_cast<std::uint32_t>(snapshot.rebootDelivery));
+            putLittleEndian32(encoded.data() + 56, static_cast<std::uint32_t>(snapshot.rebootObservation));
+        }
         putLittleEndian64(encoded.data() + 60, snapshot.transferBytes);
         putLittleEndian64(encoded.data() + 68, snapshot.transferLength);
         putLittleEndian32(encoded.data() + 76, snapshot.transferLengthKnown ? 1U : 0U);
@@ -384,6 +400,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeStartAdbReboot", "(JJI)I", reinterpret_cast<void*>(startAdbReboot)},
         {"nativeStartAdbSync", "(JJIILjava/lang/String;)I", reinterpret_cast<void*>(startAdbSync)},
         {"nativeStartFastbootGetvar", "(JJ[B)I", reinterpret_cast<void*>(startFastbootGetvar)},
+        {"nativeStartFastbootReboot", "(JJI)I", reinterpret_cast<void*>(startFastbootReboot)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
         {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},

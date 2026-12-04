@@ -21,7 +21,7 @@
 #pragma once
 
 #include "core/unique_fd.hpp"
-#include "transport/fastboot_getvar_operation.hpp"
+#include "transport/fastboot_operation.hpp"
 #include "transport/adb_usb_transport.hpp"
 #include "transport/adb_handshake_worker.hpp"
 #include "transport/adb_service_operation.hpp"
@@ -78,6 +78,7 @@ public:
     void cancelAdbHandshake() noexcept;
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
     int startFastbootGetvar(std::string variable) noexcept;
+    int startFastbootReboot(FastbootRebootTarget target) noexcept;
     int startAdbShell(std::string command) noexcept;
     int writeAdbShellInput(std::vector<std::uint8_t> data) noexcept;
     int resizeAdbShell(int rows, int columns) noexcept;
@@ -96,7 +97,7 @@ private:
     std::unique_ptr<AdbUsbTransport> bulkTransport_;
     std::unique_ptr<AdbHandshakeWorker> adbHandshakeWorker_;
     std::unique_ptr<AdbServiceOperation> adbServiceOperation_;
-    std::unique_ptr<FastbootGetvarOperation> fastbootOperation_;
+    std::unique_ptr<FastbootOperation> fastbootOperation_;
     int interface_ = -1;
     int protocol_ = 0;
     bool claimed_ = false;
@@ -114,6 +115,7 @@ public:
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot(std::int64_t id,
                                                      std::int64_t generation) const noexcept;
     int startFastbootGetvar(std::int64_t id, std::int64_t generation, std::string variable) noexcept;
+    int startFastbootReboot(std::int64_t id, std::int64_t generation, FastbootRebootTarget target) noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
     int writeAdbShellInput(std::int64_t id, std::int64_t generation, std::vector<std::uint8_t> data) noexcept;
     int resizeAdbShell(std::int64_t id, std::int64_t generation, int rows, int columns) noexcept;

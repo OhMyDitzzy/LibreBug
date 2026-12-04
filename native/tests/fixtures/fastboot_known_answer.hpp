@@ -30,4 +30,8 @@ inline constexpr std::string_view MissingReply = "FAILUnknown variable";
 inline constexpr std::string_view Info = "INFOproduct: test-device";
 inline constexpr char Text[] = "TEXTworking...\0";
 inline constexpr std::string_view Data = "DATA00001234";
+inline constexpr std::string_view RebootSystemCommand = "reboot";
+inline constexpr std::string_view RebootBootloaderCommand = "reboot-bootloader";
+inline constexpr std::string_view RebootFastbootdCommand = "reboot-fastboot";
+inline constexpr std::string_view RebootOkayReply = "OKAY";
 }

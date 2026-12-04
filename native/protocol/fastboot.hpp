@@ -22,11 +22,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace librebug {
 
 enum class FastbootStatus { Okay, Fail, Info, Text, Data };
+enum class FastbootRebootTarget { System, Bootloader, Fastbootd };
 struct FastbootResponse {
     FastbootStatus status = FastbootStatus::Fail;
     std::string_view payload;
@@ -37,5 +39,6 @@ struct FastbootResponse {
 bool parseFastbootResponse(const std::uint8_t* bytes, std::size_t size,
                            FastbootResponse* response) noexcept;
 bool validFastbootVariable(std::string_view variable) noexcept;
+bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) noexcept;
 
 }

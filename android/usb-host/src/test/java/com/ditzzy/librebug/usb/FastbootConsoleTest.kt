@@ -21,6 +21,8 @@
 package com.ditzzy.librebug.usb
 
 import com.ditzzy.librebug.nativebridge.AdbOperationKind
+import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
+import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -51,6 +53,13 @@ class FastbootConsoleTest {
         assertEquals(ConsoleInput.FastbootGetvar("partition-size:boot_a", "SERIAL"),
             parseConsoleInput(" fastboot -s 'SERIAL' getvar partition-size:boot_a "))
         assertFalse(parseConsoleInput("fastboot getvar product")!!.isLocal)
+        assertEquals(ConsoleInput.FastbootReboot(null), parseConsoleInput("fastboot reboot"))
+        assertEquals(ConsoleInput.FastbootReboot("bootloader", "SERIAL"),
+            parseConsoleInput("fastboot -s SERIAL reboot bootloader"))
+        assertEquals(ConsoleInput.FastbootReboot("fastboot"), parseConsoleInput("fastboot reboot fastboot"))
+        assertEquals(ConsoleInput.FastbootReboot("bootloader"), parseConsoleInput("fastboot reboot-bootloader"))
+        assertEquals(ConsoleInput.FastbootReboot("bootloader", "SERIAL"),
+            parseConsoleInput("fastboot -s SERIAL reboot-bootloader"))
     }
 
     @Test fun unsupportedOrMalformedCommandsCannotSendArbitraryFastbootWrites() {
@@ -60,7 +69,8 @@ class FastbootConsoleTest {
                 "fastboot -s SERIAL -s OTHER getvar product", "fastboot -sSERIAL getvar product",
                 "fastboot -s 'usb:/usb/1' getvar product", "fastboot -d getvar product", "fastboot devices --long",
                 "fastboot getvar -a", "fastboot getvar é", "fastboot getvar x\u0000", "fastboot getvar 'bad\u001b'",
-                "fastboot reboot", "fastboot download @file", "fastboot flash boot @file", "fastboot erase userdata",
+                "fastboot download @file", "fastboot flash boot @file", "fastboot erase userdata",
+                "fastboot reboot recovery", "fastboot reboot bootloader extra", "fastboot reboot-fastboot",
                 "fastboot oem unlock", "fastboot shell id")) {
             assertNull(input, parseConsoleInput(input))
         }
@@ -139,5 +149,36 @@ class FastbootConsoleTest {
             AdbOperationPhase.COMPLETE)
         assertEquals(detached, lifecycle.state.value)
         assertNull(lifecycle.beginAdbOperation(request.generation, "fastboot getvar all", AdbOperationKind.FASTBOOT_GETVAR))
+    }
+
+    @Test fun fastbootRebootDisconnectIsCompleteOnlyAfterOkay() {
+        for ((delivery, expected) in listOf(
+            FastbootCommandDelivery.MAY_HAVE_BEEN_SENT to AdbOperationPhase.FAILED,
+            FastbootCommandDelivery.SENT to AdbOperationPhase.FAILED,
+            FastbootCommandDelivery.OKAY_RECEIVED to AdbOperationPhase.COMPLETE,
+        )) {
+            val lifecycle = UsbSessionLifecycle().apply { devices(listOf(selected)) }
+            val request = lifecycle.begin(selected)!!
+            lifecycle.launch(request.generation)
+            lifecycle.opened(request.generation)
+            val id = lifecycle.beginAdbOperation(request.generation, "fastboot reboot bootloader",
+                AdbOperationKind.FASTBOOT_REBOOT)!!
+            assertNull(lifecycle.beginAdbOperation(request.generation, "fastboot getvar product",
+                AdbOperationKind.FASTBOOT_GETVAR))
+            lifecycle.updateAdbOperation(request.generation, id, "[*] Sending reboot-bootloader...", "",
+                false, false, 0, false, AdbOperationPhase.RUNNING,
+                fastbootRebootTarget = FastbootRebootTarget.BOOTLOADER,
+                fastbootCommandDelivery = delivery)
+            lifecycle.disconnect("reboot result", detached = true)
+            assertEquals(AdbOperationPhase.CANCELLING, lifecycle.state.value.adbOperation!!.phase)
+            lifecycle.serviceDestroyed(request.generation, "closed")
+            val result = lifecycle.state.value.adbOperation!!
+            assertEquals(expected, result.phase)
+            assertEquals(delivery, result.fastbootCommandDelivery)
+            assertEquals(FastbootRebootTarget.BOOTLOADER, result.fastbootRebootTarget)
+            lifecycle.updateAdbOperation(request.generation, id, "stale", "", false, false, 0, false,
+                AdbOperationPhase.COMPLETE, fastbootCommandDelivery = FastbootCommandDelivery.OKAY_RECEIVED)
+            assertEquals(result, lifecycle.state.value.adbOperation)
+        }
     }
 }

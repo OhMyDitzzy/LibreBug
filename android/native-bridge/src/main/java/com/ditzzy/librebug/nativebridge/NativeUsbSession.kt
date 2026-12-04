@@ -25,7 +25,9 @@ import java.nio.ByteOrder
 
 enum class AdbRebootTarget(val code: Int) { NORMAL(0), BOOTLOADER(1), RECOVERY(2) }
 // Append-only console operation codes shared with native snapshots.
-enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR }
+enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR, FASTBOOT_REBOOT }
+enum class FastbootRebootTarget { SYSTEM, BOOTLOADER, FASTBOOTD }
+enum class FastbootCommandDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, OKAY_RECEIVED }
 enum class AdbRebootDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, SERVICE_ACCEPTED }
 enum class AdbRebootObservation { NONE, PEER_CLOSED, EXPECTED_DISCONNECT }
 
@@ -48,6 +50,8 @@ data class NativeAdbOperationSnapshot(
     val transferBytes: Long,
     val transferLength: Long,
     val transferLengthKnown: Boolean,
+    val fastbootRebootTarget: FastbootRebootTarget? = null,
+    val fastbootCommandDelivery: FastbootCommandDelivery? = null,
 )
 
 object NativeUsbSession {
@@ -100,6 +104,9 @@ object NativeUsbSession {
     fun startFastbootGetvar(id: Long, generation: Long, variable: String): Int =
         NativeBridge.startFastbootGetvar(id, generation, variable.toByteArray(Charsets.US_ASCII))
 
+    fun startFastbootReboot(id: Long, generation: Long, target: FastbootRebootTarget): Int =
+        NativeBridge.startFastbootReboot(id, generation, target.ordinal)
+
     fun cancelAdbOperation(id: Long, generation: Long): Int =
         NativeBridge.cancelAdbOperation(id, generation)
 
@@ -124,12 +131,29 @@ object NativeUsbSession {
         val rebootTargetIndex = buffer.int
         val deliveryIndex = buffer.int
         val observationIndex = buffer.int
-        require(rebootTargetIndex in AdbRebootTarget.values().indices &&
-            deliveryIndex in AdbRebootDelivery.values().indices &&
-            observationIndex in AdbRebootObservation.values().indices)
-        val rebootTarget = AdbRebootTarget.values()[rebootTargetIndex]
-        val delivery = AdbRebootDelivery.values()[deliveryIndex]
-        val observation = AdbRebootObservation.values()[observationIndex]
+        val fastbootRebootTarget: FastbootRebootTarget?
+        val fastbootCommandDelivery: FastbootCommandDelivery?
+        val rebootTarget: AdbRebootTarget
+        val delivery: AdbRebootDelivery
+        val observation: AdbRebootObservation
+        if (kind == AdbOperationKind.FASTBOOT_REBOOT) {
+            require(rebootTargetIndex in FastbootRebootTarget.values().indices &&
+                deliveryIndex in FastbootCommandDelivery.values().indices && observationIndex == 0)
+            fastbootRebootTarget = FastbootRebootTarget.values()[rebootTargetIndex]
+            fastbootCommandDelivery = FastbootCommandDelivery.values()[deliveryIndex]
+            rebootTarget = AdbRebootTarget.NORMAL
+            delivery = AdbRebootDelivery.NOT_STARTED
+            observation = AdbRebootObservation.NONE
+        } else {
+            require(rebootTargetIndex in AdbRebootTarget.values().indices &&
+                deliveryIndex in AdbRebootDelivery.values().indices &&
+                observationIndex in AdbRebootObservation.values().indices)
+            fastbootRebootTarget = null
+            fastbootCommandDelivery = null
+            rebootTarget = AdbRebootTarget.values()[rebootTargetIndex]
+            delivery = AdbRebootDelivery.values()[deliveryIndex]
+            observation = AdbRebootObservation.values()[observationIndex]
+        }
         val transferBytes = buffer.long
         val transferLength = buffer.long
         val transferLengthKnown = buffer.int != 0
@@ -144,7 +168,8 @@ object NativeUsbSession {
         buffer.get(stderr)
         return NativeAdbOperationSnapshot(status, error, channelError, streamError, decoderError,
             shellV2, exitCodeKnown, exitCode, outputTruncated, stdout, stderr, kind, rebootTarget,
-            delivery, observation, transferBytes, transferLength, transferLengthKnown)
+            delivery, observation, transferBytes, transferLength, transferLengthKnown,
+            fastbootRebootTarget, fastbootCommandDelivery)
     }
 
     private const val OPERATION_SNAPSHOT_HEADER_SIZE = 80

@@ -226,9 +226,21 @@ int UsbSession::startFastbootGetvar(std::string variable) noexcept {
     if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     try {
         if (fastbootOperation_ == nullptr) {
-            fastbootOperation_ = std::make_unique<FastbootGetvarOperation>(*bulkTransport_);
+            fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
         }
         return fastbootOperation_->submit(std::move(variable)) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
+}
+
+int UsbSession::startFastbootReboot(FastbootRebootTarget target) noexcept {
+    if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    try {
+        std::string command;
+        if (!fastbootRebootCommand(target, &command)) { return LIBUSB_ERROR_INVALID_PARAM; }
+        if (fastbootOperation_ == nullptr) {
+            fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
+        }
+        return fastbootOperation_->submitReboot(target) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
@@ -408,6 +420,14 @@ int UsbSessionRegistry::startFastbootGetvar(std::int64_t id, std::int64_t genera
     std::lock_guard<std::mutex> lock(mutex_);
     if (changing_ || !session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
     return session_->startFastbootGetvar(std::move(variable));
+}
+
+int UsbSessionRegistry::startFastbootReboot(std::int64_t id, std::int64_t generation,
+                                            FastbootRebootTarget target) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startFastbootReboot(target);
 }
 
 int UsbSessionRegistry::startAdbShell(std::int64_t id, std::int64_t generation,

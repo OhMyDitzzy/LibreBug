@@ -22,6 +22,7 @@
 
 #include "protocol/adb_shell.hpp"
 #include "protocol/adb_reboot.hpp"
+#include "protocol/fastboot.hpp"
 #include "transport/adb_handshake_worker.hpp"
 #include "core/unique_fd.hpp"
 
@@ -38,9 +39,10 @@
 namespace librebug {
 
 // Append-only console operation codes shared with Kotlin snapshots.
-enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull, FastbootGetvar };
+enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull, FastbootGetvar, FastbootReboot };
 enum class AdbRebootDelivery { NotStarted, MayHaveBeenSent, Sent, ServiceAccepted };
 enum class AdbRebootObservation { None, PeerClosed, ExpectedDisconnect };
+enum class FastbootCommandDelivery { NotStarted, MayHaveBeenSent, Sent, OkayReceived };
 
 enum class AdbServiceOperationStatus { Idle, Running, Complete, Failed, Cancelled };
 enum class AdbServiceOperationError { None, InvalidArgument, AllocationFailure, ChannelFailure,
@@ -57,6 +59,8 @@ struct AdbServiceOperationSnapshot {
     AdbRebootTarget rebootTarget = AdbRebootTarget::Normal;
     AdbRebootDelivery rebootDelivery = AdbRebootDelivery::NotStarted;
     AdbRebootObservation rebootObservation = AdbRebootObservation::None;
+    FastbootRebootTarget fastbootRebootTarget = FastbootRebootTarget::System;
+    FastbootCommandDelivery fastbootCommandDelivery = FastbootCommandDelivery::NotStarted;
     bool shellV2 = false;
     bool exitCodeKnown = false;
     std::uint8_t exitCode = 0;

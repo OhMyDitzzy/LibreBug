@@ -23,6 +23,8 @@ package com.ditzzy.librebug.usb
 import com.ditzzy.librebug.nativebridge.AdbOperationKind
 import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
 import com.ditzzy.librebug.nativebridge.AdbRebootObservation
+import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
+import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -124,7 +126,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL,
                           transferName: String? = null, remotePath: String? = null,
                           interactiveShell: Boolean = false): Long? {
-        val fastboot = kind == AdbOperationKind.FASTBOOT_GETVAR
+        val fastboot = kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT)
         val protocol = if (fastboot) UsbProtocol.FASTBOOT else UsbProtocol.ADB
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
@@ -165,7 +167,9 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                        transferBytes: Long = 0,
                        transferLength: Long = 0,
                        transferLengthKnown: Boolean = false,
-                       transferStage: String? = null) {
+                       transferStage: String? = null,
+                       fastbootRebootTarget: FastbootRebootTarget? = null,
+                       fastbootCommandDelivery: FastbootCommandDelivery = FastbootCommandDelivery.NOT_STARTED) {
         val operation = state.value.adbOperation ?: return
         if (!isCurrent(token) || operation.operationId != operationId) return
         if (operation.phase !in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return
@@ -180,6 +184,9 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
             rebootObservation = if (rebootObservation != AdbRebootObservation.NONE)
                 rebootObservation else operation.rebootObservation,
             rebootFailureObserved = operation.rebootFailureObserved || rebootFailureObserved,
+            fastbootRebootTarget = fastbootRebootTarget ?: operation.fastbootRebootTarget,
+            fastbootCommandDelivery = if (fastbootCommandDelivery.ordinal > operation.fastbootCommandDelivery.ordinal)
+                fastbootCommandDelivery else operation.fastbootCommandDelivery,
             transferBytes = transferBytes,
             transferLength = transferLength,
             transferLengthKnown = transferLengthKnown,
@@ -205,7 +212,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
         val operation = state.value.adbOperation?.let {
             if (it.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING))
                 it.copy(phase = when {
-                    it.kind != AdbOperationKind.REBOOT -> AdbOperationPhase.CANCELLED
+                    it.kind !in listOf(AdbOperationKind.REBOOT, AdbOperationKind.FASTBOOT_REBOOT) -> AdbOperationPhase.CANCELLED
                     else -> AdbOperationPhase.CANCELLING
                 }, rebootObservation = if (it.kind == AdbOperationKind.REBOOT && detached &&
                     it.rebootDelivery == AdbRebootDelivery.SERVICE_ACCEPTED && it.stdout.isEmpty() && !it.rebootFailureObserved)
@@ -221,7 +228,11 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
             val operation = state.value.adbOperation?.let {
                 if (it.kind == AdbOperationKind.REBOOT && it.phase == AdbOperationPhase.CANCELLING)
                     it.copy(phase = if (it.rebootObservation == AdbRebootObservation.EXPECTED_DISCONNECT)
-                        AdbOperationPhase.COMPLETE else AdbOperationPhase.FAILED) else it
+                        AdbOperationPhase.COMPLETE else AdbOperationPhase.FAILED)
+                else if (it.kind == AdbOperationKind.FASTBOOT_REBOOT && it.phase == AdbOperationPhase.CANCELLING)
+                    it.copy(phase = if (it.fastbootCommandDelivery == FastbootCommandDelivery.OKAY_RECEIVED)
+                        AdbOperationPhase.COMPLETE else AdbOperationPhase.FAILED)
+                else it
             }
             uiState = state.value.copy(phase = UsbPhase.IDLE, selected = null, adbOperation = operation)
         }

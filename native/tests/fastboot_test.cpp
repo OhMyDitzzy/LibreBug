@@ -19,7 +19,7 @@
  */
 
 #include "protocol/fastboot.hpp"
-#include "transport/fastboot_getvar_operation.hpp"
+#include "transport/fastboot_operation.hpp"
 #include "fixtures/fastboot_known_answer.hpp"
 
 #include <algorithm>
@@ -109,7 +109,7 @@ private:
     bool cancelled_ = false;
 };
 
-AdbServiceOperationSnapshot terminal(FastbootGetvarOperation& operation) {
+AdbServiceOperationSnapshot terminal(FastbootOperation& operation) {
     const auto deadline = Clock::now() + std::chrono::seconds(3);
     for (;;) {
         const auto result = operation.snapshot();
@@ -151,7 +151,7 @@ void checkGetvarTranscriptReuseAndUnknown() {
     ScriptTransport transport;
     transport.replies = {std::string(fastboot_fixture::Info), std::string(fastboot_fixture::Text, sizeof(fastboot_fixture::Text) - 1),
         "TEXTdone\n", std::string(fastboot_fixture::VersionReply), std::string(fastboot_fixture::MissingReply), "OKAY"};
-    FastbootGetvarOperation operation(transport);
+    FastbootOperation operation(transport);
     CHECK(operation.submit("version"));
     auto result = terminal(operation);
     CHECK(result.kind == AdbOperationKind::FastbootGetvar && !result.exitCodeKnown && !result.shellV2);
@@ -174,7 +174,7 @@ void checkProtocolFailureClosesTransaction() {
         std::string("OKAY") + std::string(253, 'x'), std::string()}) {
         ScriptTransport transport;
         transport.replies = {invalid, "OKAYstale"};
-        FastbootGetvarOperation operation(transport);
+        FastbootOperation operation(transport);
         CHECK(operation.submit("all"));
         const auto result = terminal(operation);
         CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::ProtocolFailure);
@@ -188,7 +188,7 @@ void checkShortWriteAndIoFailures() {
         ScriptTransport transport;
         transport.shortWrite = true;
         transport.writeStatus = io;
-        FastbootGetvarOperation operation(transport);
+        FastbootOperation operation(transport);
         CHECK(operation.submit("product"));
         CHECK(terminal(operation).status == AdbServiceOperationStatus::Failed);
         CHECK(transport.writes().size() == 1 && transport.cancelled());
@@ -197,7 +197,7 @@ void checkShortWriteAndIoFailures() {
     for (const auto io : {AdbIoStatus::Detached, AdbIoStatus::Timeout, AdbIoStatus::Eof, AdbIoStatus::Error}) {
         ScriptTransport transport;
         transport.readStatus = io;
-        FastbootGetvarOperation operation(transport);
+        FastbootOperation operation(transport);
         CHECK(operation.submit("product"));
         const auto result = terminal(operation);
         CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::StreamFailure);
@@ -208,7 +208,7 @@ void checkCancelDeadlineAndBounds() {
     {
         ScriptTransport transport;
         transport.waitUntilDeadline = true;
-        FastbootGetvarOperation operation(transport);
+        FastbootOperation operation(transport);
         CHECK(!operation.submit("bad\nname") && transport.writes().empty());
         CHECK(operation.submit("product"));
         CHECK(transport.waitReading() && !operation.submit("serialno"));
@@ -220,7 +220,7 @@ void checkCancelDeadlineAndBounds() {
     {
         ScriptTransport transport;
         transport.waitUntilDeadline = true;
-        FastbootGetvarOperation operation(transport, std::chrono::milliseconds(20));
+        FastbootOperation operation(transport, std::chrono::milliseconds(20));
         CHECK(operation.submit("product"));
         const auto result = terminal(operation);
         CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Timeout);
@@ -230,7 +230,7 @@ void checkCancelDeadlineAndBounds() {
         ScriptTransport transport;
         transport.lateReply = true;
         transport.replies = {"OKAYlate"};
-        FastbootGetvarOperation operation(transport, std::chrono::milliseconds(20));
+        FastbootOperation operation(transport, std::chrono::milliseconds(20));
         CHECK(operation.submit("product"));
         const auto result = terminal(operation);
         CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Timeout);
@@ -239,7 +239,7 @@ void checkCancelDeadlineAndBounds() {
     {
         ScriptTransport transport;
         transport.repeatInfo = true;
-        FastbootGetvarOperation operation(transport, std::chrono::milliseconds(20));
+        FastbootOperation operation(transport, std::chrono::milliseconds(20));
         CHECK(operation.submit("all"));
         CHECK(terminal(operation).status == AdbServiceOperationStatus::Failed);
         CHECK(transport.cancelled()); // Repeated diagnostics cannot keep a query alive indefinitely.
@@ -248,11 +248,91 @@ void checkCancelDeadlineAndBounds() {
         ScriptTransport transport;
         for (int i = 0; i < 600; ++i) { transport.replies.push_back("INFO" + std::string(252, 'x')); }
         transport.replies.push_back("OKAY");
-        FastbootGetvarOperation operation(transport);
+        FastbootOperation operation(transport);
         CHECK(operation.submit("all"));
         const auto result = terminal(operation);
         CHECK(result.status == AdbServiceOperationStatus::Complete && result.outputTruncated);
         CHECK(result.stdoutBytes.size() == 65536 && transport.writes().size() == 1);
+    }
+}
+void checkRebootCommandsAndAcknowledgement() {
+    std::string command;
+    CHECK(fastbootRebootCommand(FastbootRebootTarget::System, &command) && command == fastboot_fixture::RebootSystemCommand);
+    CHECK(fastbootRebootCommand(FastbootRebootTarget::Bootloader, &command) && command == fastboot_fixture::RebootBootloaderCommand);
+    CHECK(fastbootRebootCommand(FastbootRebootTarget::Fastbootd, &command) && command == fastboot_fixture::RebootFastbootdCommand);
+    CHECK(!fastbootRebootCommand(static_cast<FastbootRebootTarget>(99), &command));
+    CHECK(!fastbootRebootCommand(FastbootRebootTarget::System, nullptr));
+
+    for (const auto target : {FastbootRebootTarget::System, FastbootRebootTarget::Bootloader,
+                              FastbootRebootTarget::Fastbootd}) {
+        ScriptTransport transport;
+        transport.replies = {std::string(fastboot_fixture::RebootOkayReply)};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitReboot(target));
+        const auto result = terminal(operation);
+        CHECK(result.kind == AdbOperationKind::FastbootReboot);
+        CHECK(result.fastbootRebootTarget == target);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::OkayReceived);
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.error == AdbServiceOperationError::None);
+        const auto rebootOutput = output(result.stdoutBytes);
+        CHECK(rebootOutput.size() >= 5 && rebootOutput.compare(rebootOutput.size() - 5, 5, "OKAY\n") == 0);
+        std::string expected;
+        CHECK(fastbootRebootCommand(target, &expected));
+        CHECK(transport.writes() == std::vector<std::string>{expected});
+        CHECK(transport.cancelled() && !operation.submit("product"));
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"FAILunsupported"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitReboot(FastbootRebootTarget::Fastbootd));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::RemoteFailure);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::Sent);
+        CHECK(output(result.stderrBytes) == "FAIL unsupported\n");
+        CHECK(!transport.cancelled() && operation.submit("product"));
+        transport.replies = {"OKAYvalue"};
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Complete);
+    }
+
+    {
+        ScriptTransport transport;
+        transport.readStatus = AdbIoStatus::Detached;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitReboot(FastbootRebootTarget::Bootloader));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Detached);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::Sent);
+        CHECK(transport.writes() == std::vector<std::string>{std::string(fastboot_fixture::RebootBootloaderCommand)});
+        CHECK(transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.shortWrite = true;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitReboot(FastbootRebootTarget::System));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::MayHaveBeenSent);
+        CHECK(transport.writes() == std::vector<std::string>{std::string(fastboot_fixture::RebootSystemCommand)});
+        CHECK(transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.waitUntilDeadline = true;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitReboot(FastbootRebootTarget::System));
+        CHECK(transport.waitReading());
+        operation.cancel();
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Cancelled);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::Sent);
+        CHECK(transport.writes().size() == 1);
+        operation.join();
     }
 }
 }
@@ -263,5 +343,6 @@ int main() {
     checkProtocolFailureClosesTransaction();
     checkShortWriteAndIoFailures();
     checkCancelDeadlineAndBounds();
-    std::cout << "Fastboot protocol and getvar tests passed\n";
+    checkRebootCommandsAndAcknowledgement();
+    std::cout << "Fastboot protocol, getvar and reboot tests passed\n";
 }

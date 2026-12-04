@@ -83,6 +83,8 @@ internal val FASTBOOT_CONSOLE_HELP = """
     Target commands:
       fastboot [-s SERIAL] getvar <name>
       fastboot [-s SERIAL] getvar all
+      fastboot [-s SERIAL] reboot [bootloader|fastboot]
+      fastboot [-s SERIAL] reboot-bootloader
 
     Select and connect the Fastboot interface using Devices first.
     Without -s, commands use that explicitly selected session.
@@ -93,11 +95,14 @@ internal val FASTBOOT_CONSOLE_HELP = """
     INFO/TEXT are diagnostics; only final OKAY confirms success.
     An empty value stays empty; an unsupported variable reports FAIL.
     Queries time out after 10 seconds. After cancellation, transport or
-    protocol failure, disconnect and reconnect before another query.
-    Reboot, download, flash and other Fastboot commands are not available yet.
+    protocol failure, disconnect and reconnect before another command.
+    Reboot waits for the target's final response. If USB disconnects first,
+    the command result is unknown; reconnect and inspect the device manually.
+    Download, flash and other Fastboot commands are not available yet.
 
     Examples:
       fastboot getvar product
       fastboot getvar current-slot
       fastboot -s SERIAL123 getvar is-userspace
+      fastboot -s SERIAL123 reboot bootloader
 """.trimIndent() + "\n"

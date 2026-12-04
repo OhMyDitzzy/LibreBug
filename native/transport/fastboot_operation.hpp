@@ -26,21 +26,23 @@
 namespace librebug {
 
 // Uses the existing bounded console snapshot; Fastboot has no ADB handshake or channels.
-class FastbootGetvarOperation final {
+class FastbootOperation final {
 public:
-    explicit FastbootGetvarOperation(AdbByteTransport& transport,
+    explicit FastbootOperation(AdbByteTransport& transport,
         std::chrono::milliseconds timeout = std::chrono::seconds(10)) noexcept;
-    ~FastbootGetvarOperation();
-    FastbootGetvarOperation(const FastbootGetvarOperation&) = delete;
-    FastbootGetvarOperation& operator=(const FastbootGetvarOperation&) = delete;
+    ~FastbootOperation();
+    FastbootOperation(const FastbootOperation&) = delete;
+    FastbootOperation& operator=(const FastbootOperation&) = delete;
     bool submit(std::string variable) noexcept;
+    bool submitReboot(FastbootRebootTarget target) noexcept;
     void cancel() noexcept;
     void join() noexcept;
     AdbServiceOperationSnapshot snapshot() const;
 private:
     void run() noexcept;
-    bool execute(const std::string& variable) noexcept;
+    bool execute(const std::string& command, bool reboot) noexcept;
     void append(std::string_view text, bool error = false);
+    void appendRebootTarget(FastbootRebootTarget target);
     bool fail(AdbServiceOperationError error, AdbIoStatus io = AdbIoStatus::Ok) noexcept;
     AdbByteTransport& transport_;
     std::chrono::milliseconds timeout_;
@@ -48,7 +50,9 @@ private:
     std::condition_variable changed_;
     std::thread thread_;
     AdbServiceOperationSnapshot snapshot_;
-    std::string variable_;
+    std::string command_;
+    FastbootRebootTarget rebootTarget_ = FastbootRebootTarget::System;
+    bool reboot_ = false;
     bool queued_ = false;
     bool stopping_ = false;
     bool usable_ = true;

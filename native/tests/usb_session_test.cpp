@@ -407,6 +407,8 @@ void checkFastbootBulkTransportAndSessionGuards(int borrowed) {
     CHECK(registry.startFastbootGetvar(id, 2, "product") == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootGetvar(id + 1, 1, "product") == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootGetvar(id, 1, "bad name") == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startFastbootReboot(id, 2, librebug::FastbootRebootTarget::System) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootReboot(id, 1, static_cast<librebug::FastbootRebootTarget>(99)) == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startAdbShell(id, 1, "id") == LIBUSB_ERROR_NOT_SUPPORTED);
     CHECK(registry.startFastbootGetvar(id, 1, "product") == LIBUSB_SUCCESS);
     CHECK(registry.adbOperationSnapshot(id, 1).kind == librebug::AdbOperationKind::FastbootGetvar);

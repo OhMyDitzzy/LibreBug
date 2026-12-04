@@ -230,7 +230,7 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
         AdbOperationPhase.CANCELLED -> "CANCELLED"
         AdbOperationPhase.CANCELLING -> stringResource(R.string.console_cancelling)
         AdbOperationPhase.COMPLETE -> if (operation.isLocal) stringResource(R.string.console_done)
-        else if (transfer || operation.kind == AdbOperationKind.FASTBOOT_GETVAR || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
+        else if (transfer || operation.kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT) || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
             "OKAY" else operation.message.orEmpty()
         AdbOperationPhase.RUNNING -> if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
             stringResource(R.string.console_finalizing)
@@ -369,7 +369,9 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val suggestions = if (fastboot) listOf("Help" to "fastboot help", "Devices" to "fastboot devices",
-                "Product" to "fastboot getvar product", "All variables" to "fastboot getvar all") else
+                "Product" to "fastboot getvar product", "All variables" to "fastboot getvar all",
+                "Reboot" to "fastboot reboot",
+                "Bootloader" to "fastboot reboot bootloader", "Fastbootd" to "fastboot reboot fastboot") else
                 listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell", "Push" to "adb push @file /sdcard/Download/file.bin",
                     "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot")
             suggestions.forEach { (label, command) ->

@@ -23,6 +23,8 @@ package com.ditzzy.librebug.usb
 import com.ditzzy.librebug.nativebridge.AdbOperationKind
 import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
 import com.ditzzy.librebug.nativebridge.AdbRebootObservation
+import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
+import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
 
 enum class UsbProtocol(val code: Int, val label: String) {
     ADB(1, "ADB"), FASTBOOT(3, "Fastboot")
@@ -74,6 +76,8 @@ data class AdbConsoleOperation(
     val kind: AdbOperationKind = AdbOperationKind.SHELL,
     val rebootDelivery: AdbRebootDelivery = AdbRebootDelivery.NOT_STARTED,
     val rebootObservation: AdbRebootObservation = AdbRebootObservation.NONE,
+    val fastbootRebootTarget: FastbootRebootTarget? = null,
+    val fastbootCommandDelivery: FastbootCommandDelivery = FastbootCommandDelivery.NOT_STARTED,
     val rebootFailureObserved: Boolean = false,
     val transferBytes: Long = 0,
     val transferLength: Long = 0,

@@ -40,6 +40,8 @@ import com.ditzzy.librebug.nativebridge.AdbRebootDelivery
 import com.ditzzy.librebug.nativebridge.AdbRebootObservation
 import com.ditzzy.librebug.nativebridge.NativeAdbOperationSnapshot
 import com.ditzzy.librebug.nativebridge.NativeUsbSession
+import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
+import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
 import com.ditzzy.librebug.usbhost.R
 
 class UsbHostController private constructor(private val context: Context) {
@@ -165,7 +167,8 @@ class UsbHostController private constructor(private val context: Context) {
         val error = if (devices == null) context.getString(R.string.usb_enumeration_failed) else {
             // Serial access never requests permission. A selector cannot silently pick another session.
             val access = if (request.targetSerial != null) usbAccess(devices) else emptyMap()
-            val protocol = if (request is ConsoleInput.FastbootGetvar) UsbProtocol.FASTBOOT else UsbProtocol.ADB
+            val protocol = if (request is ConsoleInput.FastbootGetvar || request is ConsoleInput.FastbootReboot)
+                UsbProtocol.FASTBOOT else UsbProtocol.ADB
             when (resolveUsbTargetError(state.value, access, request.targetSerial, protocol)) {
                 null -> null
                 AdbTargetError.NOT_READY -> context.getString(if (protocol == UsbProtocol.FASTBOOT)
@@ -259,6 +262,13 @@ class UsbHostController private constructor(private val context: Context) {
                     false, false, 0, it.outputTruncated, it.phase,
                     rebootDelivery = AdbRebootDelivery.MAY_HAVE_BEEN_SENT, rebootFailureObserved = true)
             }
+            state.value.adbOperation?.takeIf { it.kind == AdbOperationKind.FASTBOOT_REBOOT }?.let {
+                lifecycle.updateAdbOperation(lifecycle.currentGeneration(), it.operationId, it.stdout, it.stderr,
+                    it.shellV2, it.exitCodeKnown, it.exitCode, it.outputTruncated, it.phase,
+                    fastbootRebootTarget = it.fastbootRebootTarget,
+                    fastbootCommandDelivery = if (it.fastbootCommandDelivery == FastbootCommandDelivery.NOT_STARTED)
+                        FastbootCommandDelivery.MAY_HAVE_BEEN_SENT else it.fastbootCommandDelivery)
+            }
         }
         val operation = state.value.adbOperation
         val rebootMessage = if (operation?.kind == AdbOperationKind.REBOOT &&
@@ -268,7 +278,11 @@ class UsbHostController private constructor(private val context: Context) {
                 !operation.rebootFailureObserved)
                 AdbRebootObservation.EXPECTED_DISCONNECT else AdbRebootObservation.NONE)
         } else message
-        lifecycle.disconnect(rebootMessage, detached)
+        val fastbootMessage = if (operation?.kind == AdbOperationKind.FASTBOOT_REBOOT &&
+            operation.phase in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) {
+            getFastbootRebootMessage(operation.fastbootCommandDelivery)
+        } else rebootMessage
+        lifecycle.disconnect(fastbootMessage, detached)
         closeSession?.invoke()
     }
 
@@ -279,8 +293,19 @@ class UsbHostController private constructor(private val context: Context) {
     }
 
     fun runFastbootCommand(input: String): Boolean {
-        val request = parseConsoleInput(input) as? ConsoleInput.FastbootGetvar ?: return false
-        return startAdbRequest(AdbConsoleCommand.FastbootGetvar(request.variable), input)
+        return when (val request = parseConsoleInput(input)) {
+            is ConsoleInput.FastbootGetvar -> startAdbRequest(AdbConsoleCommand.FastbootGetvar(request.variable), input)
+            is ConsoleInput.FastbootReboot -> {
+                val target = when (request.target) {
+                    null -> FastbootRebootTarget.SYSTEM
+                    "bootloader" -> FastbootRebootTarget.BOOTLOADER
+                    "fastboot" -> FastbootRebootTarget.FASTBOOTD
+                    else -> return false
+                }
+                startAdbRequest(AdbConsoleCommand.FastbootReboot(target), input)
+            }
+            else -> false
+        }
     }
 
     fun transferGeneration(): Long = lifecycle.currentGeneration()
@@ -329,7 +354,7 @@ class UsbHostController private constructor(private val context: Context) {
                 lifecycle.updateAdbOperation(token, operationId, operation.stdout, operation.stderr,
                     operation.shellV2, operation.exitCodeKnown, operation.exitCode,
                     operation.outputTruncated, AdbOperationPhase.FAILED,
-                    context.getString(if (command is AdbConsoleCommand.FastbootGetvar)
+                    context.getString(if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot)
                         R.string.usb_fastboot_service_failed else R.string.usb_adb_shell_service_failed))
             }
             false
@@ -388,23 +413,36 @@ class UsbHostController private constructor(private val context: Context) {
                 message = when (snapshot.kind) {
                     AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL ->
                         context.getString(R.string.usb_adb_sync_complete, snapshot.transferBytes)
-                    AdbOperationKind.REBOOT, AdbOperationKind.FASTBOOT_GETVAR -> null
+                    AdbOperationKind.REBOOT, AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT -> null
                     else -> if (!snapshot.shellV2) context.getString(R.string.usb_adb_shell_legacy_exit_unknown)
                         else context.getString(R.string.usb_adb_shell_exit_code, snapshot.exitCode)
                 }
             }
             NativeUsbSession.OPERATION_CANCELLED -> {
-                phase = AdbOperationPhase.CANCELLED
-                message = if (snapshot.kind == AdbOperationKind.SYNC_PUSH || snapshot.kind == AdbOperationKind.SYNC_PULL)
-                    context.getString(R.string.usb_adb_sync_cancelled, snapshot.transferBytes)
-                else context.getString(R.string.usb_adb_shell_cancelled)
+                phase = if (snapshot.kind == AdbOperationKind.FASTBOOT_REBOOT) when (snapshot.fastbootCommandDelivery) {
+                    FastbootCommandDelivery.OKAY_RECEIVED -> AdbOperationPhase.COMPLETE
+                    FastbootCommandDelivery.MAY_HAVE_BEEN_SENT, FastbootCommandDelivery.SENT -> AdbOperationPhase.FAILED
+                    else -> AdbOperationPhase.CANCELLED
+                } else AdbOperationPhase.CANCELLED
+                message = when (snapshot.kind) {
+                    AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL ->
+                        context.getString(R.string.usb_adb_sync_cancelled, snapshot.transferBytes)
+                    AdbOperationKind.FASTBOOT_REBOOT -> getFastbootRebootMessage(
+                        snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED)
+                    else -> context.getString(R.string.usb_adb_shell_cancelled)
+                }
             }
             else -> {
                 phase = AdbOperationPhase.FAILED
-                message = if (snapshot.kind == AdbOperationKind.SYNC_PUSH || snapshot.kind == AdbOperationKind.SYNC_PULL)
-                    context.getString(R.string.usb_adb_sync_failed, snapshot.error, snapshot.transferBytes)
-                else context.getString(R.string.usb_adb_shell_failed,
-                    snapshot.error, snapshot.channelError, snapshot.streamError, snapshot.decoderError)
+                message = when (snapshot.kind) {
+                    AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL ->
+                        context.getString(R.string.usb_adb_sync_failed, snapshot.error, snapshot.transferBytes)
+                    AdbOperationKind.FASTBOOT_REBOOT -> context.getString(R.string.usb_fastboot_reboot_failed,
+                        getFastbootRebootMessage(snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED),
+                        snapshot.error, snapshot.streamError)
+                    else -> context.getString(R.string.usb_adb_shell_failed,
+                        snapshot.error, snapshot.channelError, snapshot.streamError, snapshot.decoderError)
+                }
             }
         }
         val operationMessage = if (snapshot.kind == AdbOperationKind.REBOOT) {
@@ -414,6 +452,21 @@ class UsbHostController private constructor(private val context: Context) {
                     snapshot.error, snapshot.channelError, snapshot.streamError)
                 AdbOperationPhase.CANCELLED -> context.getString(R.string.usb_adb_reboot_cancelled, detail)
                 else -> detail
+            }
+        } else if (snapshot.kind == AdbOperationKind.FASTBOOT_REBOOT) {
+            when (phase) {
+                AdbOperationPhase.CANCELLED -> getFastbootRebootMessage(
+                    snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED)
+                AdbOperationPhase.FAILED -> when {
+                    snapshot.error == NativeUsbSession.OPERATION_REMOTE_FAILURE -> null
+                    snapshot.streamError == NativeUsbSession.STREAM_TIMEOUT -> context.getString(R.string.usb_fastboot_reboot_timeout,
+                        getFastbootRebootMessage(snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED))
+                    snapshot.streamError == NativeUsbSession.STREAM_DETACHED -> context.getString(R.string.usb_fastboot_reboot_detached,
+                        getFastbootRebootMessage(snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED))
+                    else -> context.getString(R.string.usb_fastboot_reboot_failed,
+                        getFastbootRebootMessage(snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED), snapshot.error, snapshot.streamError)
+                }
+                else -> null
             }
         } else if (snapshot.kind == AdbOperationKind.FASTBOOT_GETVAR) {
             when (phase) {
@@ -438,8 +491,16 @@ class UsbHostController private constructor(private val context: Context) {
             transferLength = snapshot.transferLength,
             transferLengthKnown = snapshot.transferLengthKnown,
             transferStage = if (snapshot.kind == AdbOperationKind.SYNC_PUSH) "push" else
-                if (snapshot.kind == AdbOperationKind.SYNC_PULL) "pull" else null)
+                if (snapshot.kind == AdbOperationKind.SYNC_PULL) "pull" else null,
+            fastbootRebootTarget = snapshot.fastbootRebootTarget,
+            fastbootCommandDelivery = snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED)
     }
+
+    private fun getFastbootRebootMessage(delivery: FastbootCommandDelivery): String = context.getString(when (delivery) {
+        FastbootCommandDelivery.NOT_STARTED -> R.string.usb_fastboot_reboot_not_started
+        FastbootCommandDelivery.MAY_HAVE_BEEN_SENT, FastbootCommandDelivery.SENT -> R.string.usb_fastboot_reboot_uncertain
+        FastbootCommandDelivery.OKAY_RECEIVED -> R.string.usb_fastboot_reboot_accepted
+    })
 
     private fun getRebootMessage(delivery: AdbRebootDelivery, observation: AdbRebootObservation): String =
         context.getString(when {
@@ -458,6 +519,8 @@ class UsbHostController private constructor(private val context: Context) {
                 getRebootMessage(AdbRebootDelivery.NOT_STARTED, AdbRebootObservation.NONE)
             else if (current.kind == AdbOperationKind.FASTBOOT_GETVAR)
                 context.getString(R.string.usb_fastboot_not_started)
+            else if (current.kind == AdbOperationKind.FASTBOOT_REBOOT)
+                getFastbootRebootMessage(FastbootCommandDelivery.NOT_STARTED)
             else context.getString(R.string.usb_adb_shell_cancelled))
     }
 
@@ -517,6 +580,7 @@ internal fun validAdbTransferPath(path: String): Boolean =
 
 internal sealed class AdbConsoleCommand(val kind: AdbOperationKind) {
     class FastbootGetvar(val variable: String) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_GETVAR)
+    class FastbootReboot(val target: FastbootRebootTarget) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_REBOOT)
     class Shell(val command: String) : AdbConsoleCommand(AdbOperationKind.SHELL)
     class Reboot(val target: AdbRebootTarget) : AdbConsoleCommand(AdbOperationKind.REBOOT)
     class Transfer(val transferKind: AdbOperationKind, val uri: Uri, val remotePath: String,

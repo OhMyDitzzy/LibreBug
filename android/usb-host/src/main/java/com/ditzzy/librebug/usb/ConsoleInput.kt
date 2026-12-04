@@ -26,6 +26,7 @@ sealed interface ConsoleInput {
     data object FastbootHelp : ConsoleInput
     data class FastbootDevices(val longFormat: Boolean = false) : ConsoleInput
     data class FastbootGetvar(val variable: String, override val targetSerial: String? = null) : ConsoleInput
+    data class FastbootReboot(val target: String?, override val targetSerial: String? = null) : ConsoleInput
     data object Help : ConsoleInput
     data object Version : ConsoleInput
     data class Devices(val longFormat: Boolean = false) : ConsoleInput
@@ -55,6 +56,10 @@ fun parseConsoleInput(input: String): ConsoleInput? {
             serial == null && command.value == "devices" && args == listOf("-l") -> ConsoleInput.FastbootDevices(true)
             command.value == "getvar" && args.size == 1 && validFastbootVariable(args[0]) ->
                 ConsoleInput.FastbootGetvar(args[0], serial)
+            command.value == "reboot" && args.isEmpty() -> ConsoleInput.FastbootReboot(null, serial)
+            command.value == "reboot" && args == listOf("bootloader") -> ConsoleInput.FastbootReboot("bootloader", serial)
+            command.value == "reboot" && args == listOf("fastboot") -> ConsoleInput.FastbootReboot("fastboot", serial)
+            command.value == "reboot-bootloader" && args.isEmpty() -> ConsoleInput.FastbootReboot("bootloader", serial)
             else -> null
         }
     }

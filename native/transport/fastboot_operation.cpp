@@ -18,7 +18,7 @@
  * along with LibreBug. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "transport/fastboot_getvar_operation.hpp"
+#include "transport/fastboot_operation.hpp"
 #include "protocol/fastboot.hpp"
 
 #include <algorithm>
@@ -27,18 +27,21 @@
 
 namespace librebug {
 
-FastbootGetvarOperation::FastbootGetvarOperation(AdbByteTransport& transport,
+FastbootOperation::FastbootOperation(AdbByteTransport& transport,
     std::chrono::milliseconds timeout) noexcept : transport_(transport), timeout_(timeout) {
     snapshot_.kind = AdbOperationKind::FastbootGetvar;
 }
-FastbootGetvarOperation::~FastbootGetvarOperation() { cancel(); join(); }
+FastbootOperation::~FastbootOperation() { cancel(); join(); }
 
-bool FastbootGetvarOperation::submit(std::string variable) noexcept {
+bool FastbootOperation::submit(std::string variable) noexcept {
     if (!validFastbootVariable(variable) || timeout_.count() <= 0) { return false; }
+    std::string command;
+    try { command = "getvar:" + variable; } catch (...) { return false; }
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopping_ || !usable_ || queued_ || snapshot_.status == AdbServiceOperationStatus::Running) { return false; }
     try {
-        variable_ = std::move(variable);
+        command_ = std::move(command);
+        reboot_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootGetvar;
         snapshot_.status = AdbServiceOperationStatus::Running;
@@ -54,7 +57,33 @@ bool FastbootGetvarOperation::submit(std::string variable) noexcept {
         return false;
     }
 }
-void FastbootGetvarOperation::cancel() noexcept {
+bool FastbootOperation::submitReboot(FastbootRebootTarget target) noexcept {
+    if (timeout_.count() <= 0) { return false; }
+    std::string command;
+    if (!fastbootRebootCommand(target, &command)) { return false; }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || !usable_ || queued_ || snapshot_.status == AdbServiceOperationStatus::Running) { return false; }
+    try {
+        command_ = std::move(command);
+        rebootTarget_ = target;
+        reboot_ = true;
+        snapshot_ = {};
+        snapshot_.kind = AdbOperationKind::FastbootReboot;
+        snapshot_.fastbootRebootTarget = target;
+        snapshot_.status = AdbServiceOperationStatus::Running;
+        queued_ = true;
+        if (!thread_.joinable()) { thread_ = std::thread([this] { run(); }); }
+        changed_.notify_all();
+        return true;
+    } catch (...) {
+        queued_ = false;
+        usable_ = false;
+        snapshot_.status = AdbServiceOperationStatus::Failed;
+        snapshot_.error = AdbServiceOperationError::AllocationFailure;
+        return false;
+    }
+}
+void FastbootOperation::cancel() noexcept {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
@@ -63,12 +92,12 @@ void FastbootGetvarOperation::cancel() noexcept {
     }
     transport_.cancel();
 }
-void FastbootGetvarOperation::join() noexcept { if (thread_.joinable()) { thread_.join(); } }
-AdbServiceOperationSnapshot FastbootGetvarOperation::snapshot() const {
+void FastbootOperation::join() noexcept { if (thread_.joinable()) { thread_.join(); } }
+AdbServiceOperationSnapshot FastbootOperation::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return snapshot_;
 }
-void FastbootGetvarOperation::append(std::string_view text, bool error) {
+void FastbootOperation::append(std::string_view text, bool error) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto& output = error ? snapshot_.stderrBytes : snapshot_.stdoutBytes;
     for (const unsigned char c : text) {
@@ -77,7 +106,14 @@ void FastbootGetvarOperation::append(std::string_view text, bool error) {
         output.push_back(c == '\n' || c == '\r' || c == '\t' || (c >= 0x20 && c != 0x7f) ? c : '?');
     }
 }
-bool FastbootGetvarOperation::fail(AdbServiceOperationError error, AdbIoStatus io) noexcept {
+void FastbootOperation::appendRebootTarget(FastbootRebootTarget target) {
+    switch (target) {
+        case FastbootRebootTarget::System: append("system"); break;
+        case FastbootRebootTarget::Bootloader: append("bootloader"); break;
+        case FastbootRebootTarget::Fastbootd: append("fastbootd"); break;
+    }
+}
+bool FastbootOperation::fail(AdbServiceOperationError error, AdbIoStatus io) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     snapshot_.error = error;
     snapshot_.streamError = io == AdbIoStatus::Detached ? AdbStreamError::Detached :
@@ -85,7 +121,7 @@ bool FastbootGetvarOperation::fail(AdbServiceOperationError error, AdbIoStatus i
         io == AdbIoStatus::Cancelled ? AdbStreamError::Cancelled : AdbStreamError::TransportError;
     return false;
 }
-void FastbootGetvarOperation::run() noexcept {
+void FastbootOperation::run() noexcept {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
         changed_.wait(lock, [this] { return queued_ || stopping_; });
@@ -95,10 +131,11 @@ void FastbootGetvarOperation::run() noexcept {
             }
             return;
         }
-        auto variable = std::move(variable_);
+        auto command = std::move(command_);
+        const auto reboot = reboot_;
         queued_ = false;
         lock.unlock();
-        const bool reusable = execute(variable);
+        const bool reusable = execute(command, reboot);
         // A failed exchange may leave unread replies. Never reuse it for another command.
         if (!reusable) { transport_.cancel(); }
         lock.lock();
@@ -108,15 +145,29 @@ void FastbootGetvarOperation::run() noexcept {
                 AdbServiceOperationStatus::Failed;
     }
 }
-bool FastbootGetvarOperation::execute(const std::string& variable) noexcept {
+bool FastbootOperation::execute(const std::string& command, bool reboot) noexcept {
     try {
         const auto deadline = std::chrono::steady_clock::now() + timeout_;
         transport_.setDeadline(deadline);
-        const std::string command = "getvar:" + variable;
         std::size_t actual = 0;
+        if (reboot) {
+            append("[i] Starting reboot to ");
+            appendRebootTarget(rebootTarget_);
+            append("\n[*] Sending ");
+            append(command);
+            append("...");
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (reboot) { snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::MayHaveBeenSent; }
+        }
         auto io = transport_.write(reinterpret_cast<const std::uint8_t*>(command.data()), command.size(), &actual);
         if (io != AdbIoStatus::Ok || actual != command.size()) {
             return fail(AdbServiceOperationError::StreamFailure, io);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (reboot) { snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::Sent; }
         }
         std::array<std::uint8_t, 256> buffer{};
         for (std::size_t responses = 0; responses < 4096; ++responses) {
@@ -139,9 +190,20 @@ bool FastbootGetvarOperation::execute(const std::string& variable) noexcept {
                 case FastbootStatus::Text:
                     append(response.payload); break;
                 case FastbootStatus::Okay:
-                    append("\nOKAY");
-                    if (!response.payload.empty()) { append(" "); append(response.payload); }
-                    append("\n"); return true;
+                    if (reboot) {
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::OkayReceived;
+                        }
+                        append(" OKAY");
+                        if (!response.payload.empty()) { append(" "); append(response.payload); }
+                        append("\n");
+                    } else {
+                        append("\nOKAY");
+                        if (!response.payload.empty()) { append(" "); append(response.payload); }
+                        append("\n");
+                    }
+                    return !reboot;
                 case FastbootStatus::Fail: {
                     append("FAIL ", true); append(response.payload, true); append("\n", true);
                     std::lock_guard<std::mutex> lock(mutex_);

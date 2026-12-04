@@ -33,6 +33,18 @@ bool validFastbootVariable(std::string_view variable) noexcept {
     return true;
 }
 
+bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) noexcept {
+    if (command == nullptr) { return false; }
+    try {
+        switch (target) {
+            case FastbootRebootTarget::System: *command = "reboot"; return true;
+            case FastbootRebootTarget::Bootloader: *command = "reboot-bootloader"; return true;
+            case FastbootRebootTarget::Fastbootd: *command = "reboot-fastboot"; return true;
+        }
+    } catch (...) { return false; }
+    return false;
+}
+
 bool parseFastbootResponse(const std::uint8_t* bytes, std::size_t size,
                            FastbootResponse* response) noexcept {
     if (bytes == nullptr || response == nullptr || size < 4 || size > 256) { return false; }

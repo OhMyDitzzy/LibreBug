@@ -80,6 +80,14 @@ class NativeBridgeTest {
         assertEquals(-5, NativeBridge.startFastbootGetvar(Long.MAX_VALUE, 1, "product".toByteArray()))
     }
 
+    @Test fun fastbootRebootRejectsUnknownTargetsAndStaleSessions() {
+        assertEquals(-2, NativeBridge.startFastbootReboot(Long.MAX_VALUE, 1, -1))
+        assertEquals(-2, NativeBridge.startFastbootReboot(Long.MAX_VALUE, 1, FastbootRebootTarget.values().size))
+        for (target in FastbootRebootTarget.values()) {
+            assertEquals(-5, NativeUsbSession.startFastbootReboot(Long.MAX_VALUE, 1, target))
+        }
+    }
+
     @Test fun shellInputAndResizeValidateBoundsAndRejectStaleSessions() {
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf()))
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, ByteArray(4097)))
