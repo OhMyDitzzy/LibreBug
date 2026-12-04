@@ -550,6 +550,40 @@ void checkFastbootDownloadSourceBounds() {
 void checkFastbootRawFlashPreflightAndConfirmation() {
     {
         ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "FAILGetVar Variable Not found",
+            "OKAY0x100", "DATA00000005", "OKAY", "OKAY"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "vendor_boot", FastbootSlotPolicy::Current));
+        const auto plan = waitForFlashConfirmation(operation);
+        CHECK(plan.transferLengthKnown && plan.transferLength == 5 && plan.transferBytes == 0);
+        CHECK(output(plan.stdoutBytes).find("treating vendor_boot_a as a physical boot partition") != std::string::npos);
+        CHECK(plan.stderrBytes.empty());
+        CHECK(operation.confirmFlash(true));
+        waitForFlashConfirmation(operation, true);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.error == AdbServiceOperationError::None);
+        CHECK(transport.writes() == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:vendor_boot",
+            "getvar:current-slot", "getvar:is-logical:vendor_boot_a", "getvar:partition-size:vendor_boot_a",
+            "download:00000005", "image", "flash:vendor_boot_a"}));
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "FAILGetVar Variable Not found"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "system", FastbootSlotPolicy::Current));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(output(result.stderrBytes).find("unclassified partition") != std::string::npos);
+        CHECK(transport.writes() == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:system",
+            "getvar:current-slot", "getvar:is-logical:system_a"}));
+        CHECK(!transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
         transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100",
             "DATA00000005", "OKAY", "INFOwriting", "OKAY", "OKAYnext"};
         FastbootOperation operation(transport);

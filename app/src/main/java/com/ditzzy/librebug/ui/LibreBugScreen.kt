@@ -230,10 +230,15 @@ private fun OperationOutput(operation: AdbConsoleOperation, controller: UsbHostC
     val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL || fastbootDownload || fastbootFlash
     val push = operation.kind == AdbOperationKind.SYNC_PUSH
     val name = operation.transferName ?: "file"
-    val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED)
+    val rebootUnconfirmed = operation.kind == AdbOperationKind.FASTBOOT_REBOOT &&
+        operation.phase == AdbOperationPhase.FAILED &&
+        operation.fastbootCommandDelivery in listOf(
+            com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
+            com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT) && operation.message != null
+    val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED) && !rebootUnconfirmed
     val terminal = operation.phase == AdbOperationPhase.COMPLETE
     val status = when (operation.phase) {
-        AdbOperationPhase.FAILED -> "FAILED"
+        AdbOperationPhase.FAILED -> if (rebootUnconfirmed) "UNCONFIRMED" else "FAILED"
         AdbOperationPhase.CANCELLED -> "CANCELLED"
         AdbOperationPhase.CANCELLING -> stringResource(R.string.console_cancelling)
         AdbOperationPhase.COMPLETE -> if (operation.isLocal) stringResource(R.string.console_done)
@@ -271,10 +276,11 @@ private fun OperationOutput(operation: AdbConsoleOperation, controller: UsbHostC
             }
             if (operation.stdout.isNotEmpty()) ConsoleText(operation.stdout, MaterialTheme.colorScheme.onSurface)
             if (operation.stderr.isNotEmpty()) ConsoleText("[stderr] ${operation.stderr}", MaterialTheme.colorScheme.error)
-            if (!transfer) ConsoleText("${if (failed) "[!]" else "[i]"} $status",
+            if (!transfer) ConsoleText("${if (failed) "[!]" else if (rebootUnconfirmed) "[?]" else "[i]"} $status",
                 when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
                     else -> MaterialTheme.colorScheme.onSurfaceVariant })
-            operation.message?.takeIf { failed }?.let { ConsoleText(it, MaterialTheme.colorScheme.error) }
+            operation.message?.takeIf { failed || rebootUnconfirmed }?.let { ConsoleText(it,
+                if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
             if (operation.outputTruncated) ConsoleText(stringResource(if (operation.interactiveShell)
                 R.string.console_shell_output_tail else UsbR.string.usb_adb_shell_output_truncated),
                 MaterialTheme.colorScheme.onSurfaceVariant)

@@ -33,6 +33,38 @@
 
 namespace librebug {
 
+namespace {
+
+bool isKnownPhysicalBootPartition(std::string_view partition) noexcept {
+    if (partition.size() > 2 && partition[partition.size() - 2] == '_' &&
+        (partition.back() == 'a' || partition.back() == 'b')) {
+        partition.remove_suffix(2);
+    }
+    constexpr std::string_view known[] = {
+        "boot", "init_boot", "vendor_boot", "recovery", "dtbo",
+        "vbmeta", "vbmeta_boot", "vbmeta_system", "vbmeta_vendor"
+    };
+    for (const auto name : known) {
+        if (partition == name) { return true; }
+    }
+    return false;
+}
+
+bool isUnknownFastbootVariable(std::string_view message) noexcept {
+    std::string normalized;
+    try {
+        normalized.reserve(message.size());
+        for (const unsigned char value : message) {
+            normalized.push_back(value >= 'A' && value <= 'Z'
+                ? static_cast<char>(value + ('a' - 'A')) : static_cast<char>(value));
+        }
+    } catch (...) { return false; }
+    return normalized.find("variable not found") != std::string::npos ||
+        normalized.find("unknown variable") != std::string::npos;
+}
+
+}
+
 bool fastbootDownloadFileLength(int fd, std::uint64_t* length) noexcept {
     if (fd < 0 || length == nullptr) { return false; }
     struct stat metadata{};
@@ -424,7 +456,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             return true;
         };
         auto finalResponse = [this](Clock::time_point deadline, std::string* payload,
-                                    bool* remoteFailure) {
+                                    bool* remoteFailure, std::string* remoteFailurePayload) {
             std::array<std::uint8_t, 256> packet{};
             for (std::size_t count = 0; count < 4096; ++count) {
                 const auto now = Clock::now();
@@ -446,10 +478,14 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                     payload->assign(response.payload);
                     return true;
                 } else if (response.status == FastbootStatus::Fail) {
-                    append("FAIL ", true); append(response.payload, true); append("\n", true);
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    snapshot_.error = AdbServiceOperationError::RemoteFailure;
                     *remoteFailure = true;
+                    if (remoteFailurePayload != nullptr) {
+                        remoteFailurePayload->assign(response.payload);
+                    } else {
+                        append("FAIL ", true); append(response.payload, true); append("\n", true);
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        snapshot_.error = AdbServiceOperationError::RemoteFailure;
+                    }
                     return false;
                 } else {
                     return fail(AdbServiceOperationError::ProtocolFailure);
@@ -457,12 +493,15 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             }
             return fail(AdbServiceOperationError::ProtocolFailure);
         };
-        auto query = [&](std::string_view variable, std::string* value, bool* remoteFailure) {
+        auto query = [&](std::string_view variable, std::string* value, bool* remoteFailure,
+                         std::string* remoteFailurePayload) {
+            *remoteFailure = false;
+            if (remoteFailurePayload != nullptr) { remoteFailurePayload->clear(); }
             std::string command = "getvar:";
             command.append(variable);
             const auto deadline = Clock::now() + timeout_;
             if (!writeExact(command, deadline)) { return false; }
-            if (!finalResponse(deadline, value, remoteFailure)) { return false; }
+            if (!finalResponse(deadline, value, remoteFailure, remoteFailurePayload)) { return false; }
             append("(host) "); append(variable); append(": "); append(*value); append("\n");
             return true;
         };
@@ -521,7 +560,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         bool remoteFailure = false;
         std::string value;
         std::uint64_t downloadLimit = 0;
-        if (!query("max-download-size", &value, &remoteFailure)) { return remoteFailure; }
+        if (!query("max-download-size", &value, &remoteFailure, nullptr)) { return remoteFailure; }
         if (!parseFastbootMaxDownloadSize(value, &downloadLimit)) {
             return invalid("Target returned an invalid max-download-size. No partition data was sent.");
         }
@@ -536,14 +575,14 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         std::string currentSlot;
         if (!explicitSlot) {
             value.clear();
-            if (!query("has-slot:" + partition, &value, &remoteFailure)) { return remoteFailure; }
+            if (!query("has-slot:" + partition, &value, &remoteFailure, nullptr)) { return remoteFailure; }
             bool hasSlot = false;
             if (!parseYesNo(value, &hasSlot)) {
                 return invalid("Target returned an unknown has-slot value. No partition data was sent.");
             }
             slotSupport = hasSlot ? FastbootSlotSupport::Yes : FastbootSlotSupport::No;
             if (hasSlot && slotPolicy == FastbootSlotPolicy::Current) {
-                if (!query("current-slot", &currentSlot, &remoteFailure)) { return remoteFailure; }
+                if (!query("current-slot", &currentSlot, &remoteFailure, nullptr)) { return remoteFailure; }
                 if (currentSlot != "a" && currentSlot != "b") {
                     return invalid("Target returned an unsupported current-slot value. No partition data was sent.");
                 }
@@ -559,9 +598,23 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         bool hasLogical = false;
         for (const auto& target : targets) {
             value.clear();
-            if (!query("is-logical:" + target, &value, &remoteFailure)) { return remoteFailure; }
             bool logical = false;
-            if (!parseYesNo(value, &logical)) {
+            std::string logicalQueryFailure;
+            if (!query("is-logical:" + target, &value, &remoteFailure, &logicalQueryFailure)) {
+                if (!remoteFailure) { return false; }
+                if (!isUnknownFastbootVariable(logicalQueryFailure)) {
+                    append("FAIL ", true); append(logicalQueryFailure, true); append("\n", true);
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    snapshot_.error = AdbServiceOperationError::RemoteFailure;
+                    return true;
+                }
+                if (!isKnownPhysicalBootPartition(target)) {
+                    return invalid("Target does not support is-logical; refusing to flash an unclassified partition. No partition data was sent.");
+                }
+                append("[i] Target does not support is-logical; treating "); append(target);
+                append(" as a physical boot partition.\n");
+                logical = false;
+            } else if (!parseYesNo(value, &logical)) {
                 return invalid("Target returned an unknown is-logical value. No partition data was sent.");
             }
             hasLogical = hasLogical || logical;
@@ -570,14 +623,14 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         bool userspace = false;
         if (hasLogical) {
             value.clear();
-            if (!query("is-userspace", &value, &remoteFailure)) { return remoteFailure; }
+            if (!query("is-userspace", &value, &remoteFailure, nullptr)) { return remoteFailure; }
             if (!parseYesNo(value, &userspace) || !userspace) {
                 return invalid("Logical partitions must be flashed in fastbootd. Run fastboot reboot fastboot first.");
             }
         }
         for (auto& target : plan) {
             value.clear();
-            if (!query("partition-size:" + target.name, &value, &remoteFailure)) { return remoteFailure; }
+            if (!query("partition-size:" + target.name, &value, &remoteFailure, nullptr)) { return remoteFailure; }
             if (!parseFastbootMaxDownloadSize(value, &target.size)) {
                 return invalid("Target did not report a valid partition size. No partition data was sent.");
             }
