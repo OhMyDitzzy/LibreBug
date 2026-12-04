@@ -99,12 +99,16 @@ class ConsoleInputTest {
         assertEquals(ConsoleInput.Execute("adb reboot recovery"), parseConsoleInput("adb reboot recovery"))
     }
 
+    @Test fun fastbootFlashIsParsedAsAHostCommand() {
+        assertTrue(parseConsoleInput("fastboot flash boot @file") is ConsoleInput.FastbootFlash)
+    }
+
     @Test fun invalidHostSyntaxCannotFallThroughToShell() {
         for (input in listOf("adb push relative.txt /sdcard/x", "adb push content://provider/file /sdcard/x",
                 "adb push @file", "adb push @file /x extra",
                 "adb pull /x /local/file", "adb pull \"unterminated", "adb pull /x\\", "adb pull ''",
                 "adb push @file /x | id", "adb pull /x\nadb reboot", "adb pull /x\u0000", "adb pull a,b",
-                "fastboot flash boot @file", "adb reboot fastboot")) {
+                "adb reboot fastboot")) {
             assertNull(input, parseConsoleInput(input))
         }
         assertNotNull(parseConsoleInput("adb pull " + "x".repeat(1018)))
