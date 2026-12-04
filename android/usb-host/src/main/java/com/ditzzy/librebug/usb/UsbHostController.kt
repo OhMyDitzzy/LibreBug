@@ -551,7 +551,8 @@ class UsbHostController private constructor(private val context: Context) {
             }
         } else if (snapshot.kind == AdbOperationKind.FASTBOOT_FLASH) {
             when (phase) {
-                AdbOperationPhase.CANCELLED -> when (snapshot.fastbootCommandDelivery) {
+                AdbOperationPhase.CANCELLED -> when (
+                    snapshot.fastbootCommandDelivery ?: FastbootCommandDelivery.NOT_STARTED) {
                     FastbootCommandDelivery.MAY_HAVE_BEEN_SENT, FastbootCommandDelivery.SENT ->
                         context.getString(R.string.usb_fastboot_flash_cancelled_uncertain, snapshot.transferBytes)
                     FastbootCommandDelivery.OKAY_RECEIVED ->

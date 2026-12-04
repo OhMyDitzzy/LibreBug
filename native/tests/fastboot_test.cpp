@@ -575,7 +575,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         CHECK(!transport.cancelled());
         CHECK(operation.submit("product"));
         CHECK(terminal(operation).status == AdbServiceOperationStatus::Complete);
-        operation.join();
     }
 
     {
@@ -601,7 +600,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
             "getvar:is-logical:system_a", "getvar:is-logical:system_b", "getvar:is-userspace",
             "getvar:partition-size:system_a", "getvar:partition-size:system_b",
             "download:00000005", "image", "flash:system_a", "download:00000005", "image", "flash:system_b"}));
-        operation.join();
     }
 
     {
@@ -617,7 +615,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
             "getvar:has-slot:system", "getvar:current-slot", "getvar:is-logical:system_a",
             "getvar:is-userspace"}));
         CHECK(!transport.cancelled());
-        operation.join();
     }
 
     {
@@ -634,7 +631,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         CHECK(writes == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:userdata",
             "getvar:is-logical:userdata", "getvar:partition-size:userdata"}));
         CHECK(!transport.cancelled());
-        operation.join();
     }
 
     {
@@ -654,7 +650,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         CHECK(writes == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:userdata",
             "getvar:is-logical:userdata", "getvar:partition-size:userdata", "download:00000005", "image"}));
         CHECK(!transport.cancelled());
-        operation.join();
     }
 
     {
@@ -665,7 +660,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         const auto result = terminal(operation);
         CHECK(result.error == AdbServiceOperationError::InvalidArgument);
         CHECK(transport.writes().empty() && !transport.cancelled());
-        operation.join();
     }
 
     {
@@ -675,7 +669,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         const auto result = terminal(operation);
         CHECK(result.error == AdbServiceOperationError::InvalidArgument);
         CHECK(transport.writes().empty() && !transport.cancelled());
-        operation.join();
     }
 
     {
@@ -685,7 +678,6 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         const auto result = terminal(operation);
         CHECK(result.error == AdbServiceOperationError::InvalidArgument);
         CHECK(transport.writes().empty() && !transport.cancelled());
-        operation.join();
     }
 }
 }
