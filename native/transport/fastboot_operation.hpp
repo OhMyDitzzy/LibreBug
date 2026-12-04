@@ -27,6 +27,13 @@ namespace librebug {
 
 bool fastbootDownloadFileLength(int fd, std::uint64_t* length) noexcept;
 
+struct FastbootTransferTimeouts {
+    std::chrono::milliseconds dataIdle = std::chrono::minutes(2);
+    std::chrono::milliseconds flashIdle = std::chrono::minutes(15);
+    std::chrono::milliseconds total = std::chrono::hours(2);
+    bool valid() const noexcept;
+};
+
 // Uses the existing bounded console snapshot; Fastboot has no ADB handshake or channels.
 class FastbootOperation final {
 public:
@@ -37,20 +44,21 @@ public:
     FastbootOperation& operator=(const FastbootOperation&) = delete;
     bool submit(std::string variable) noexcept;
     bool submitReboot(FastbootRebootTarget target) noexcept;
-    bool submitDownload(UniqueFd source) noexcept;
-    bool submitFlash(UniqueFd source, std::string partition, FastbootSlotPolicy slotPolicy) noexcept;
+    bool submitDownload(UniqueFd source, FastbootTransferTimeouts timeouts = {}) noexcept;
+    bool submitFlash(UniqueFd source, std::string partition, FastbootSlotPolicy slotPolicy,
+                     FastbootTransferTimeouts timeouts = {}) noexcept;
     bool confirmFlash(bool approve) noexcept;
     void cancel() noexcept;
     void join() noexcept;
     AdbServiceOperationSnapshot snapshot() const;
 private:
     bool readDownloadReady(std::uint64_t length, std::chrono::steady_clock::time_point deadline,
-                           bool* remoteFailure) noexcept;
+                           std::chrono::milliseconds idleTimeout, bool* remoteFailure) noexcept;
     void run() noexcept;
     bool execute(const std::string& command, bool reboot) noexcept;
-    bool executeDownload(UniqueFd source, std::uint64_t length) noexcept;
+    bool executeDownload(UniqueFd source, std::uint64_t length, const FastbootTransferTimeouts& timeouts) noexcept;
     bool executeFlash(UniqueFd source, std::uint64_t length, const std::string& partition,
-                      FastbootSlotPolicy slotPolicy) noexcept;
+                      FastbootSlotPolicy slotPolicy, const FastbootTransferTimeouts& timeouts) noexcept;
     void append(std::string_view text, bool error = false);
     void appendRebootTarget(FastbootRebootTarget target);
     bool fail(AdbServiceOperationError error, AdbIoStatus io = AdbIoStatus::Ok) noexcept;
@@ -63,6 +71,7 @@ private:
     std::string command_;
     UniqueFd source_;
     std::uint64_t downloadLength_ = 0;
+    FastbootTransferTimeouts transferTimeouts_;
     FastbootRebootTarget rebootTarget_ = FastbootRebootTarget::System;
     bool reboot_ = false;
     bool downloading_ = false;

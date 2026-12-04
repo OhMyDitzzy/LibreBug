@@ -24,6 +24,7 @@ import com.ditzzy.librebug.nativebridge.AdbOperationKind
 import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
 import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
 import com.ditzzy.librebug.nativebridge.FastbootSlotPolicy
+import com.ditzzy.librebug.nativebridge.FastbootTimeouts
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -70,6 +71,38 @@ class FastbootConsoleTest {
         assertNull(parseConsoleInput("fastboot --slot all flash boot_a @file"))
         assertEquals(ConsoleInput.FastbootFlash("boot_a", FastbootSlotPolicy.CURRENT),
             parseConsoleInput("fastboot --slot current flash boot_a @file"))
+    }
+
+    @Test fun transferTimeoutsRemainBoundToTheParsedCommand() {
+        assertEquals(ConsoleInput.FastbootFlash("vendor_boot", FastbootSlotPolicy.ALL, "SERIAL",
+            FastbootTimeouts(300, 1800, 14400)), parseConsoleInput(
+            "fastboot --data-timeout 300 -s SERIAL --flash-timeout 1800 --slot all --total-timeout 14400 flash vendor_boot @file"))
+        assertEquals(ConsoleInput.FastbootDownload("SERIAL", FastbootTimeouts(dataSeconds = 300)),
+            parseConsoleInput("fastboot --data-timeout 300 -s SERIAL download @file"))
+        assertEquals(ConsoleInput.FastbootFlash("boot", FastbootSlotPolicy.CURRENT),
+            parseConsoleInput("fastboot flash boot @file"))
+        assertEquals(ConsoleInput.FastbootFlash("boot", FastbootSlotPolicy.CURRENT, timeouts = FastbootTimeouts(3600, 7200, 86400)),
+            parseConsoleInput("fastboot --data-timeout 3600 --flash-timeout 7200 --total-timeout 86400 flash boot @file"))
+        for (input in listOf(
+            "fastboot --data-timeout 0 flash boot @file",
+            "fastboot --data-timeout -1 flash boot @file",
+            "fastboot --data-timeout 1.5 flash boot @file",
+            "fastboot --data-timeout +300 flash boot @file",
+            "fastboot --data-timeout 3601 flash boot @file",
+            "fastboot --flash-timeout 7201 flash boot @file",
+            "fastboot --total-timeout 86401 flash boot @file",
+            "fastboot --data-timeout 2147483648 flash boot @file",
+            "fastboot --flash-timeout 1000 --total-timeout 999 flash boot @file",
+            "fastboot --data-timeout 1000 --total-timeout 999 flash boot @file",
+            "fastboot --data-timeout 120 --data-timeout 300 flash boot @file",
+            "fastboot --data-timeout flash boot @file",
+            "fastboot --data-timeout 300",
+            "fastboot --data-timeout 300 getvar product",
+            "fastboot --flash-timeout 900 download @file",
+            "fastboot --total-timeout 7200 reboot",
+            "fastboot --data-timeout 300 help",
+            "adb --data-timeout 300 shell id",
+        )) assertNull(input, parseConsoleInput(input))
     }
 
     @Test fun unsupportedOrMalformedCommandsCannotSendArbitraryFastbootWrites() {

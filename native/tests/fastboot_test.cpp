@@ -79,6 +79,7 @@ public:
     int failWriteCall = -1;
     std::size_t failedWriteLength = 0;
     std::vector<std::chrono::milliseconds> minimumReadTimeouts;
+    std::vector<std::chrono::milliseconds> maximumReadTimeouts;
     std::vector<std::chrono::milliseconds> minimumWriteTimeouts;
     bool repeatInfo = false;
     bool lateReply = false;
@@ -110,6 +111,11 @@ public:
             deadline_ - Clock::now() < minimumReadTimeouts[call]) {
             *actual = 0;
             return AdbIoStatus::Timeout;
+        }
+        if (static_cast<std::size_t>(call) < maximumReadTimeouts.size() && maximumReadTimeouts[call].count() > 0 &&
+            deadline_ - Clock::now() > maximumReadTimeouts[call]) {
+            *actual = 0;
+            return AdbIoStatus::Error;
         }
         if (waitUntilDeadline || static_cast<int>(call) == waitReadCall) {
             changed_.wait_until(lock, deadline_, [this] { return cancelled_; });
@@ -799,16 +805,16 @@ void checkFastbootFlashTransferTimeouts() {
         ScriptTransport transport;
         transport.replies = {"OKAY0x20000", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x20000",
             "INFOpreparing", "TEXTallocating\n", "DATA00010005", "OKAY", "INFOwriting", "OKAY"};
-        // Model devices that need more than 10 seconds, without sleeping in CI.
+        // Model slow phone hosts and bootloaders without sleeping in CI.
         transport.minimumReadTimeouts.resize(11);
         for (std::size_t call = 5; call <= 8; ++call) {
-            transport.minimumReadTimeouts[call] = std::chrono::seconds(15);
+            transport.minimumReadTimeouts[call] = std::chrono::seconds(90);
         }
-        transport.minimumReadTimeouts[9] = std::chrono::seconds(60);
-        transport.minimumReadTimeouts[10] = std::chrono::seconds(60);
+        transport.minimumReadTimeouts[9] = std::chrono::minutes(5);
+        transport.minimumReadTimeouts[10] = std::chrono::minutes(5);
         transport.minimumWriteTimeouts.resize(8);
-        transport.minimumWriteTimeouts[6] = std::chrono::seconds(15);
-        transport.minimumWriteTimeouts[7] = std::chrono::seconds(15);
+        transport.minimumWriteTimeouts[6] = std::chrono::seconds(90);
+        transport.minimumWriteTimeouts[7] = std::chrono::seconds(90);
         const std::string image(65541, 'x');
         FastbootOperation operation(transport);
         CHECK(operation.submitFlash(imageFile(image), "vendor_boot", FastbootSlotPolicy::Current));
@@ -891,6 +897,74 @@ void checkFastbootFlashTransferTimeouts() {
         CHECK(transport.writes().size() == 6 && !transport.cancelled());
     }
 }
+
+void checkFastbootConfigurableTimeouts() {
+    using namespace std::chrono;
+    CHECK(FastbootTransferTimeouts{}.valid());
+    for (const auto invalid : {
+        FastbootTransferTimeouts{milliseconds(0), minutes(15), hours(2)},
+        FastbootTransferTimeouts{seconds(-1), minutes(15), hours(2)},
+        FastbootTransferTimeouts{hours(1) + seconds(1), minutes(15), hours(2)},
+        FastbootTransferTimeouts{minutes(2), milliseconds(0), hours(2)},
+        FastbootTransferTimeouts{minutes(2), hours(2) + seconds(1), hours(3)},
+        FastbootTransferTimeouts{minutes(2), minutes(15), minutes(10)},
+        FastbootTransferTimeouts{hours(1), minutes(15), minutes(30)},
+        FastbootTransferTimeouts{minutes(2), minutes(15), hours(24) + seconds(1)}}) {
+        CHECK(!invalid.valid());
+        ScriptTransport transport;
+        FastbootOperation operation(transport);
+        CHECK(!operation.submitDownload(imageFile("image"), invalid));
+        CHECK(!operation.submitFlash(imageFile("image"), "boot", FastbootSlotPolicy::Current, invalid));
+        CHECK(transport.writes().empty());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100",
+            "DATA00000005", "OKAY", "OKAY", "OKAY0x100", "DATA00000005", "OKAY"};
+        transport.minimumReadTimeouts.resize(11);
+        transport.minimumReadTimeouts[5] = minutes(4);
+        transport.minimumReadTimeouts[6] = minutes(4);
+        transport.minimumReadTimeouts[7] = minutes(20);
+        transport.minimumReadTimeouts[9] = seconds(90);
+        transport.minimumReadTimeouts[10] = seconds(90);
+        transport.maximumReadTimeouts.resize(11);
+        transport.maximumReadTimeouts[9] = seconds(150);
+        transport.maximumReadTimeouts[10] = seconds(150);
+        transport.minimumWriteTimeouts.resize(7);
+        transport.minimumWriteTimeouts[6] = minutes(4);
+        FastbootOperation operation(transport);
+        FastbootTransferTimeouts custom{minutes(5), minutes(30), hours(4)};
+        CHECK(operation.submitFlash(imageFile("image"), "boot", FastbootSlotPolicy::Current, custom));
+        custom = {}; // Changes to the caller's config cannot shorten a submitted operation.
+        const auto plan = waitForFlashConfirmation(operation);
+        CHECK(output(plan.stdoutBytes).find("Timeouts: data 300s, flash 1800s, total 14400s") != std::string::npos);
+        CHECK(operation.confirmFlash(true));
+        waitForFlashConfirmation(operation, true);
+        CHECK(operation.confirmFlash(true));
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Complete);
+        CHECK(operation.submitDownload(imageFile("image")));
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Complete);
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100", "DATA00000005", "OKAY"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "boot", FastbootSlotPolicy::Current,
+            {seconds(1), seconds(10), seconds(10)}));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(true));
+        waitForFlashConfirmation(operation, true);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::NotStarted);
+        CHECK(output(result.stderrBytes).find("Not enough total timeout remains") != std::string::npos);
+        CHECK(transport.writes().size() == 7 && transport.writes().back() == "image");
+        CHECK(!transport.cancelled());
+    }
+}
 }
 
 int main() {
@@ -905,5 +979,6 @@ int main() {
     checkFastbootRawFlashPreflightAndConfirmation();
     checkFastbootPartitionSizePreflight();
     checkFastbootFlashTransferTimeouts();
+    checkFastbootConfigurableTimeouts();
     std::cout << "Fastboot protocol, getvar, reboot, download and raw flash tests passed\n";
 }

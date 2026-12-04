@@ -74,11 +74,13 @@ internal object NativeBridge {
     fun startFastbootReboot(id: Long, generation: Long, target: Int): Int =
         nativeStartFastbootReboot(id, generation, target)
 
-    fun startFastbootDownload(id: Long, generation: Long, fd: Int): Int =
-        nativeStartFastbootDownload(id, generation, fd)
+    fun startFastbootDownload(id: Long, generation: Long, fd: Int, timeouts: FastbootTimeouts = FastbootTimeouts()): Int =
+        nativeStartFastbootDownload(id, generation, fd, timeouts.dataSeconds, timeouts.flashSeconds, timeouts.totalSeconds)
 
-    fun startFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int): Int =
-        nativeStartFastbootFlash(id, generation, fd, partition, slotPolicy)
+    fun startFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int,
+                           timeouts: FastbootTimeouts = FastbootTimeouts()): Int =
+        nativeStartFastbootFlash(id, generation, fd, partition, slotPolicy,
+            timeouts.dataSeconds, timeouts.flashSeconds, timeouts.totalSeconds)
 
     fun confirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int =
         nativeConfirmFastbootFlash(id, generation, approve)
@@ -104,8 +106,10 @@ internal object NativeBridge {
     private external fun nativeStartAdbSync(id: Long, generation: Long, kind: Int, fd: Int, remotePath: String): Int
     private external fun nativeStartFastbootGetvar(id: Long, generation: Long, variable: ByteArray): Int
     private external fun nativeStartFastbootReboot(id: Long, generation: Long, target: Int): Int
-    private external fun nativeStartFastbootDownload(id: Long, generation: Long, fd: Int): Int
-    private external fun nativeStartFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int): Int
+    private external fun nativeStartFastbootDownload(id: Long, generation: Long, fd: Int,
+                                                    dataSeconds: Int, flashSeconds: Int, totalSeconds: Int): Int
+    private external fun nativeStartFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int,
+                                                 dataSeconds: Int, flashSeconds: Int, totalSeconds: Int): Int
     private external fun nativeConfirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int
     private external fun nativeCancelAdbOperation(id: Long, generation: Long): Int
     private external fun nativeAdbOperationSnapshot(id: Long, generation: Long): ByteArray?

@@ -201,14 +201,14 @@ class UsbSessionService : Service() {
                     val request = input?.let(::parseConsoleInput) as? ConsoleInput.FastbootDownload
                     val name = intent.getStringExtra(EXTRA_TRANSFER_NAME)
                     if (request != null && name != null && name.isNotBlank() && name.length <= 256)
-                        AdbConsoleCommand.FastbootDownload(uri, consoleDisplayName(name)) else null
+                        AdbConsoleCommand.FastbootDownload(uri, consoleDisplayName(name), request.timeouts) else null
                 }
                 kind == AdbOperationKind.FASTBOOT_FLASH && path == null -> {
                     val request = input?.let(::parseConsoleInput) as? ConsoleInput.FastbootFlash
                     val name = intent.getStringExtra(EXTRA_TRANSFER_NAME)
                     if (request != null && name != null && name.isNotBlank() && name.length <= 256)
                         AdbConsoleCommand.FastbootFlash(uri, consoleDisplayName(name), request.partition,
-                            request.slotPolicy) else null
+                            request.slotPolicy, request.timeouts) else null
                 }
                 path != null && validAdbTransferPath(path) &&
                     kind in listOf(AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL) ->
@@ -347,10 +347,10 @@ class UsbSessionService : Service() {
                     is AdbConsoleCommand.FastbootReboot -> NativeUsbSession.startFastbootReboot(
                         current.id, current.generation, command.target)
                     is AdbConsoleCommand.FastbootDownload -> NativeUsbSession.startFastbootDownload(
-                        current.id, current.generation, checkNotNull(prepared).fd)
+                        current.id, current.generation, checkNotNull(prepared).fd, command.timeouts)
                     is AdbConsoleCommand.FastbootFlash -> NativeUsbSession.startFastbootFlash(
                         current.id, current.generation, checkNotNull(prepared).fd, command.partition,
-                        command.slotPolicy)
+                        command.slotPolicy, command.timeouts)
                     is AdbConsoleCommand.Shell -> NativeUsbSession.startAdbShell(current.id, current.generation, command.command)
                     is AdbConsoleCommand.Reboot -> NativeUsbSession.startAdbReboot(current.id, current.generation, command.target)
                     is AdbConsoleCommand.Transfer -> NativeUsbSession.startAdbSync(current.id, current.generation,

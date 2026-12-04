@@ -43,6 +43,7 @@ import com.ditzzy.librebug.nativebridge.NativeUsbSession
 import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
 import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
 import com.ditzzy.librebug.nativebridge.FastbootSlotPolicy
+import com.ditzzy.librebug.nativebridge.FastbootTimeouts
 import com.ditzzy.librebug.usbhost.R
 
 class UsbHostController private constructor(private val context: Context) {
@@ -312,10 +313,10 @@ class UsbHostController private constructor(private val context: Context) {
     }
 
     fun runFastbootDownload(input: String, uri: Uri, generation: Long, displayName: String): Boolean {
-        if (parseConsoleInput(input) !is ConsoleInput.FastbootDownload) return false
+        val request = parseConsoleInput(input) as? ConsoleInput.FastbootDownload ?: return false
         if (!lifecycle.isCurrent(generation) || uri.scheme != "content" ||
             displayName.isBlank() || displayName.length > 256) return false
-        return startAdbRequest(AdbConsoleCommand.FastbootDownload(uri, consoleDisplayName(displayName)), input)
+        return startAdbRequest(AdbConsoleCommand.FastbootDownload(uri, consoleDisplayName(displayName), request.timeouts), input)
     }
 
     fun runFastbootFlash(input: String, uri: Uri, generation: Long, displayName: String): Boolean {
@@ -323,7 +324,7 @@ class UsbHostController private constructor(private val context: Context) {
         if (!lifecycle.isCurrent(generation) || uri.scheme != "content" ||
             displayName.isBlank() || displayName.length > 256) return false
         return startAdbRequest(AdbConsoleCommand.FastbootFlash(uri, consoleDisplayName(displayName),
-            request.partition, request.slotPolicy), input)
+            request.partition, request.slotPolicy, request.timeouts), input)
     }
 
     fun transferGeneration(): Long = lifecycle.currentGeneration()
@@ -684,11 +685,13 @@ internal fun validAdbTransferPath(path: String): Boolean =
 internal sealed class AdbConsoleCommand(val kind: AdbOperationKind) {
     class FastbootGetvar(val variable: String) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_GETVAR)
     class FastbootReboot(val target: FastbootRebootTarget) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_REBOOT)
-    class FastbootDownload(val uri: Uri, val displayName: String) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_DOWNLOAD) {
+    class FastbootDownload(val uri: Uri, val displayName: String,
+                           val timeouts: FastbootTimeouts) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_DOWNLOAD) {
         val destination: String = "bootloader RAM"
     }
     class FastbootFlash(val uri: Uri, val displayName: String, val partition: String,
-                        val slotPolicy: FastbootSlotPolicy) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_FLASH)
+                        val slotPolicy: FastbootSlotPolicy,
+                        val timeouts: FastbootTimeouts) : AdbConsoleCommand(AdbOperationKind.FASTBOOT_FLASH)
     class Shell(val command: String) : AdbConsoleCommand(AdbOperationKind.SHELL)
     class Reboot(val target: AdbRebootTarget) : AdbConsoleCommand(AdbOperationKind.REBOOT)
     class Transfer(val transferKind: AdbOperationKind, val uri: Uri, val remotePath: String,

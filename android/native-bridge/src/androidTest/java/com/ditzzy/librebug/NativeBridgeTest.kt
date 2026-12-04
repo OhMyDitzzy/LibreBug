@@ -115,6 +115,30 @@ class NativeBridgeTest {
         } finally { pipe.forEach { it.close() } }
     }
 
+    @Test fun fastbootTimeoutValidationRunsAtTheJniBoundary() {
+        val pipe = ParcelFileDescriptor.createPipe()
+        try {
+            for (invalid in listOf(
+                FastbootTimeouts(dataSeconds = 0),
+                FastbootTimeouts(dataSeconds = -1),
+                FastbootTimeouts(dataSeconds = 3601),
+                FastbootTimeouts(flashSeconds = 7201, totalSeconds = 14400),
+                FastbootTimeouts(totalSeconds = 86401),
+                FastbootTimeouts(flashSeconds = 1800, totalSeconds = 900),
+            )) {
+                assertFalse(invalid.isValid())
+                assertEquals(-2, NativeBridge.startFastbootDownload(Long.MAX_VALUE, 1, pipe[0].fd, invalid))
+                assertEquals(-2, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, pipe[0].fd, "boot",
+                    FastbootSlotPolicy.CURRENT.ordinal, invalid))
+            }
+            val custom = FastbootTimeouts(300, 1800, 14400)
+            assertEquals(-5, NativeBridge.startFastbootDownload(Long.MAX_VALUE, 1, pipe[0].fd, custom))
+            assertEquals(-5, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, pipe[0].fd, "boot",
+                FastbootSlotPolicy.CURRENT.ordinal, custom))
+            assertTrue(Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_GETFD, 0) >= 0)
+        } finally { pipe.forEach { it.close() } }
+    }
+
     @Test fun shellInputAndResizeValidateBoundsAndRejectStaleSessions() {
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf()))
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, ByteArray(4097)))

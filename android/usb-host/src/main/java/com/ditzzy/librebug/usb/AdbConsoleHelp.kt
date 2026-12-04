@@ -88,6 +88,15 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot [-s SERIAL] download @file
       fastboot [-s SERIAL] [--slot current|all] flash PARTITION @file
 
+    Transfer options (before download/flash, seconds, apply to this command):
+      --data-timeout SECONDS    Data I/O/response wait; default 120, range 1..3600.
+      --flash-timeout SECONDS   Flash response wait; default 900, range 1..7200.
+      --total-timeout SECONDS   Total transfer time; default 7200, range 1..86400.
+    Total must be at least both timeout values. --flash-timeout is flash-only.
+    Each completed data block renews the next I/O wait. INFO/TEXT renews the
+    response wait. For flash, the total starts after confirmation and covers all slots.
+    The flash plan records the timeouts; they cannot change during that operation.
+
     Select and connect the Fastboot interface using Devices first.
     Without -s, commands use that explicitly selected session.
     -s must exactly match its readable USB serial from fastboot devices.
@@ -117,4 +126,5 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot -s SERIAL123 reboot bootloader
       fastboot -s SERIAL123 download @file
       fastboot --slot all flash boot @file
+      fastboot --data-timeout 300 --flash-timeout 1800 --total-timeout 14400 flash vendor_boot @file
 """.trimIndent() + "\n"

@@ -244,8 +244,8 @@ int UsbSession::startFastbootReboot(FastbootRebootTarget target) noexcept {
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
-int UsbSession::startFastbootDownload(int borrowedFd) noexcept {
-    if (borrowedFd < 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+int UsbSession::startFastbootDownload(int borrowedFd, FastbootTransferTimeouts timeouts) noexcept {
+    if (borrowedFd < 0 || !timeouts.valid()) { return LIBUSB_ERROR_INVALID_PARAM; }
     if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     std::uint64_t length = 0;
     if (!fastbootDownloadFileLength(borrowedFd, &length)) { return LIBUSB_ERROR_INVALID_PARAM; }
@@ -255,13 +255,13 @@ int UsbSession::startFastbootDownload(int borrowedFd) noexcept {
         if (fastbootOperation_ == nullptr) {
             fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
         }
-        return fastbootOperation_->submitDownload(std::move(source)) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+        return fastbootOperation_->submitDownload(std::move(source), timeouts) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
 int UsbSession::startFastbootFlash(int borrowedFd, std::string partition,
-                                   FastbootSlotPolicy slotPolicy) noexcept {
-    if (borrowedFd < 0 || !validFastbootPartition(partition)) { return LIBUSB_ERROR_INVALID_PARAM; }
+                                   FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts) noexcept {
+    if (borrowedFd < 0 || !timeouts.valid() || !validFastbootPartition(partition)) { return LIBUSB_ERROR_INVALID_PARAM; }
     if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     auto source = UniqueFd::duplicate(borrowedFd);
     if (source.get() < 0) { return LIBUSB_ERROR_IO; }
@@ -269,7 +269,7 @@ int UsbSession::startFastbootFlash(int borrowedFd, std::string partition,
         if (fastbootOperation_ == nullptr) {
             fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
         }
-        return fastbootOperation_->submitFlash(std::move(source), std::move(partition), slotPolicy)
+        return fastbootOperation_->submitFlash(std::move(source), std::move(partition), slotPolicy, timeouts)
             ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
@@ -466,20 +466,20 @@ int UsbSessionRegistry::startFastbootReboot(std::int64_t id, std::int64_t genera
 }
 
 int UsbSessionRegistry::startFastbootDownload(std::int64_t id, std::int64_t generation,
-                                             int borrowedFd) noexcept {
+                                             int borrowedFd, FastbootTransferTimeouts timeouts) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
-    return session_->startFastbootDownload(borrowedFd);
+    return session_->startFastbootDownload(borrowedFd, timeouts);
 }
 
 int UsbSessionRegistry::startFastbootFlash(std::int64_t id, std::int64_t generation,
                                            int borrowedFd, std::string partition,
-                                           FastbootSlotPolicy slotPolicy) noexcept {
+                                           FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
-    return session_->startFastbootFlash(borrowedFd, std::move(partition), slotPolicy);
+    return session_->startFastbootFlash(borrowedFd, std::move(partition), slotPolicy, timeouts);
 }
 
 int UsbSessionRegistry::confirmFastbootFlash(std::int64_t id, std::int64_t generation,

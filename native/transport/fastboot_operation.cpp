@@ -35,9 +35,6 @@ namespace librebug {
 
 namespace {
 
-constexpr auto FastbootDataIdleTimeout = std::chrono::seconds(30);
-constexpr auto FastbootFlashIdleTimeout = std::chrono::seconds(120);
-
 bool isKnownPhysicalBootPartition(std::string_view partition) noexcept {
     if (partition.size() > 2 && partition[partition.size() - 2] == '_' &&
         (partition.back() == 'a' || partition.back() == 'b')) {
@@ -66,6 +63,13 @@ bool isUnknownFastbootVariable(std::string_view message) noexcept {
         normalized.find("unknown variable") != std::string::npos;
 }
 
+}
+
+bool FastbootTransferTimeouts::valid() const noexcept {
+    return dataIdle.count() > 0 && dataIdle <= std::chrono::hours(1) &&
+        flashIdle.count() > 0 && flashIdle <= std::chrono::hours(2) &&
+        total.count() > 0 && total <= std::chrono::hours(24) &&
+        total >= dataIdle && total >= flashIdle;
 }
 
 bool fastbootDownloadFileLength(int fd, std::uint64_t* length) noexcept {
@@ -139,9 +143,9 @@ bool FastbootOperation::submitReboot(FastbootRebootTarget target) noexcept {
         return false;
     }
 }
-bool FastbootOperation::submitDownload(UniqueFd source) noexcept {
+bool FastbootOperation::submitDownload(UniqueFd source, FastbootTransferTimeouts timeouts) noexcept {
     static_assert(sizeof(off_t) >= 8, "Fastboot download requires 64-bit file offsets");
-    if (timeout_.count() <= 0) { return false; }
+    if (timeout_.count() <= 0 || !timeouts.valid()) { return false; }
     std::uint64_t length = 0;
     if (!fastbootDownloadFileLength(source.get(), &length)) { return false; }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -150,6 +154,7 @@ bool FastbootOperation::submitDownload(UniqueFd source) noexcept {
         command_.clear();
         source_ = std::move(source);
         downloadLength_ = length;
+        transferTimeouts_ = timeouts;
         downloading_ = true;
         reboot_ = false;
         flashing_ = false;
@@ -171,9 +176,9 @@ bool FastbootOperation::submitDownload(UniqueFd source) noexcept {
     }
 }
 bool FastbootOperation::submitFlash(UniqueFd source, std::string partition,
-                                    FastbootSlotPolicy slotPolicy) noexcept {
+                                    FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts) noexcept {
     static_assert(sizeof(off_t) >= 8, "Fastboot flash requires 64-bit file offsets");
-    if (timeout_.count() <= 0 || !validFastbootPartition(partition) ||
+    if (timeout_.count() <= 0 || !timeouts.valid() || !validFastbootPartition(partition) ||
         (slotPolicy != FastbootSlotPolicy::Current && slotPolicy != FastbootSlotPolicy::All)) { return false; }
     std::uint64_t length = 0;
     if (!fastbootDownloadFileLength(source.get(), &length)) { return false; }
@@ -183,6 +188,7 @@ bool FastbootOperation::submitFlash(UniqueFd source, std::string partition,
         command_ = std::move(partition);
         source_ = std::move(source);
         downloadLength_ = length;
+        transferTimeouts_ = timeouts;
         flashSlotPolicy_ = slotPolicy;
         flashConfirmed_ = false;
         flashDecisionMade_ = false;
@@ -275,13 +281,14 @@ void FastbootOperation::run() noexcept {
         const auto flashing = flashing_;
         const auto slotPolicy = flashSlotPolicy_;
         const auto length = downloadLength_;
+        const auto timeouts = transferTimeouts_;
         auto source = std::move(source_);
         downloading_ = false;
         flashing_ = false;
         queued_ = false;
         lock.unlock();
-        const bool reusable = flashing ? executeFlash(std::move(source), length, command, slotPolicy) :
-            downloading ? executeDownload(std::move(source), length) : execute(command, reboot);
+        const bool reusable = flashing ? executeFlash(std::move(source), length, command, slotPolicy, timeouts) :
+            downloading ? executeDownload(std::move(source), length, timeouts) : execute(command, reboot);
         // A failed exchange may leave unread replies. Never reuse it for another command.
         if (!reusable) { transport_.cancel(); }
         lock.lock();
@@ -294,14 +301,15 @@ void FastbootOperation::run() noexcept {
 }
 
 bool FastbootOperation::readDownloadReady(std::uint64_t length,
-    std::chrono::steady_clock::time_point deadline, bool* remoteFailure) noexcept {
+    std::chrono::steady_clock::time_point deadline, std::chrono::milliseconds idleTimeout,
+    bool* remoteFailure) noexcept {
     try {
         *remoteFailure = false;
         std::array<std::uint8_t, 256> packet{};
         for (std::size_t count = 0; count < 4096; ++count) {
             const auto now = std::chrono::steady_clock::now();
             if (now >= deadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
-            transport_.setDeadline(std::min(deadline, now + FastbootDataIdleTimeout));
+            transport_.setDeadline(std::min(deadline, now + idleTimeout));
             std::size_t actual = 0;
             const auto io = transport_.read(packet.data(), packet.size(), &actual);
             if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
@@ -332,16 +340,17 @@ bool FastbootOperation::readDownloadReady(std::uint64_t length,
     } catch (...) { return fail(AdbServiceOperationError::AllocationFailure); }
 }
 
-bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) noexcept {
+bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length,
+                                        const FastbootTransferTimeouts& timeouts) noexcept {
     try {
         auto failSource = [this]() {
             append("Could not read the selected image.\n", true);
             return fail(AdbServiceOperationError::SourceIo);
         };
-        const auto setIoDeadline = [this](std::chrono::steady_clock::time_point totalDeadline) {
+        const auto setIoDeadline = [this, &timeouts](std::chrono::steady_clock::time_point totalDeadline) {
             const auto now = std::chrono::steady_clock::now();
             if (now >= totalDeadline) { return false; }
-            transport_.setDeadline(std::min(totalDeadline, now + FastbootDataIdleTimeout));
+            transport_.setDeadline(std::min(totalDeadline, now + timeouts.dataIdle));
             return true;
         };
         const auto writeExact = [this, &setIoDeadline](const std::uint8_t* data, std::size_t size,
@@ -420,10 +429,10 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) n
         const int commandLength = std::snprintf(command, sizeof(command), "download:%08x",
             static_cast<unsigned>(length));
         if (commandLength != 17) { return fail(AdbServiceOperationError::InvalidArgument); }
-        const auto transferDeadline = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+        const auto transferDeadline = std::chrono::steady_clock::now() + timeouts.total;
         if (!writeExact(reinterpret_cast<const std::uint8_t*>(command), static_cast<std::size_t>(commandLength),
                         transferDeadline, nullptr)) { return false; }
-        if (!readDownloadReady(length, transferDeadline, &remoteFailure)) { return remoteFailure; }
+        if (!readDownloadReady(length, transferDeadline, timeouts.dataIdle, &remoteFailure)) { return remoteFailure; }
 
         std::array<std::uint8_t, 64 * 1024> buffer{};
         std::uint64_t offset = 0;
@@ -466,7 +475,7 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) n
 
 bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                                      const std::string& partition,
-                                     FastbootSlotPolicy slotPolicy) noexcept {
+                                     FastbootSlotPolicy slotPolicy, const FastbootTransferTimeouts& timeouts) noexcept {
     try {
         using Clock = std::chrono::steady_clock;
         auto invalid = [this](std::string_view message) {
@@ -688,6 +697,9 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             append(target.logical ? " · fastbootd\n" : "\n");
         }
         append("[i] Image size: "); append(std::to_string(length)); append(" bytes\n");
+        append("[i] Timeouts: data "); append(std::to_string(timeouts.dataIdle.count() / 1000));
+        append("s, flash "); append(std::to_string(timeouts.flashIdle.count() / 1000));
+        append("s, total "); append(std::to_string(timeouts.total.count() / 1000)); append("s\n");
         append("[i] Android sparse and super images are not accepted by this raw flash path.\n");
         append("[i] Confirm to write the listed partition(s).\n");
         {
@@ -716,7 +728,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             return invalid("Image changed while awaiting confirmation. No partition data was sent.");
         }
 
-        const auto totalDeadline = Clock::now() + std::chrono::minutes(30);
+        const auto totalDeadline = Clock::now() + timeouts.total;
         for (const auto& target : plan) {
             std::uint64_t sent = 0;
             const auto beforeFlashFailure = [&](std::string_view stage, bool reusable) {
@@ -738,7 +750,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                 return beforeFlashFailure("Download command", false);
             }
             append("[i] Waiting for bootloader DATA response...\n");
-            if (!readDownloadReady(length, totalDeadline, &remoteFailure)) {
+            if (!readDownloadReady(length, totalDeadline, timeouts.dataIdle, &remoteFailure)) {
                 return beforeFlashFailure("Waiting for DATA", remoteFailure);
             }
             append("[i] Bootloader accepted download; sending image data...\n");
@@ -760,7 +772,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                     readCount += static_cast<std::size_t>(result);
                 }
                 std::size_t actual = 0;
-                transport_.setDeadline(std::min(totalDeadline, Clock::now() + FastbootDataIdleTimeout));
+                transport_.setDeadline(std::min(totalDeadline, Clock::now() + timeouts.dataIdle));
                 const auto io = transport_.write(buffer.data(), count, &actual);
                 if (actual > count) { return fail(AdbServiceOperationError::ProtocolFailure); }
                 sent += actual;
@@ -777,7 +789,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             remoteFailure = false;
             append("[i] Sent "); append(std::to_string(sent)); append("/"); append(std::to_string(length));
             append(" bytes; waiting for download OKAY...\n");
-            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, FastbootDataIdleTimeout)) {
+            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, timeouts.dataIdle)) {
                 return beforeFlashFailure("Waiting for download OKAY", remoteFailure);
             }
             append("[*] Sending image to bootloader RAM... OKAY\n");
@@ -804,6 +816,10 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                     return true;
                 }
             }
+            // Do not start a partition write with less than its full response window remaining.
+            if (Clock::now() + std::chrono::seconds(10) + timeouts.flashIdle > totalDeadline) {
+                return invalid("Not enough total timeout remains for the flash response. No flash command was sent for the current partition.");
+            }
             append("[*] Flashing "); append(target.name); append("...\n");
             const std::string flashCommand = "flash:" + target.name;
             {
@@ -817,7 +833,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             }
             value.clear();
             remoteFailure = false;
-            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, FastbootFlashIdleTimeout)) { return remoteFailure; }
+            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, timeouts.flashIdle)) { return remoteFailure; }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::OkayReceived;

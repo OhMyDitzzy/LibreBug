@@ -21,6 +21,7 @@
 package com.ditzzy.librebug.usb
 
 import com.ditzzy.librebug.nativebridge.FastbootSlotPolicy
+import com.ditzzy.librebug.nativebridge.FastbootTimeouts
 
 sealed interface ConsoleInput {
     val targetSerial: String? get() = null
@@ -29,9 +30,11 @@ sealed interface ConsoleInput {
     data class FastbootDevices(val longFormat: Boolean = false) : ConsoleInput
     data class FastbootGetvar(val variable: String, override val targetSerial: String? = null) : ConsoleInput
     data class FastbootReboot(val target: String?, override val targetSerial: String? = null) : ConsoleInput
-    data class FastbootDownload(override val targetSerial: String? = null) : ConsoleInput
+    data class FastbootDownload(override val targetSerial: String? = null,
+                                val timeouts: FastbootTimeouts = FastbootTimeouts()) : ConsoleInput
     data class FastbootFlash(val partition: String, val slotPolicy: FastbootSlotPolicy,
-                             override val targetSerial: String? = null) : ConsoleInput
+                             override val targetSerial: String? = null,
+                             val timeouts: FastbootTimeouts = FastbootTimeouts()) : ConsoleInput
     data object Help : ConsoleInput
     data object Version : ConsoleInput
     data class Devices(val longFormat: Boolean = false) : ConsoleInput
@@ -48,18 +51,32 @@ fun parseConsoleInput(input: String): ConsoleInput? {
     var command = consoleWord(input, host.end) ?: return null
     var serial: String? = null
     var slotOption: String? = null
-    while (command.value == "-s" || command.value == "--slot") {
+    val timeoutOptions = mutableMapOf<String, Int>()
+    while (command.value in setOf("-s", "--slot", "--data-timeout", "--flash-timeout", "--total-timeout")) {
         val selector = consoleWord(input, command.end) ?: return null
         if (command.value == "-s") {
             if (serial != null || !validAdbSerial(selector.value)) return null
             serial = selector.value
-        } else {
+        } else if (command.value == "--slot") {
             if (slotOption != null || selector.value !in setOf("current", "all")) return null
             slotOption = selector.value
+        } else {
+            if (host.value != "fastboot" || command.value in timeoutOptions ||
+                selector.value.isEmpty() || selector.value.any { it !in '0'..'9' }) return null
+            timeoutOptions[command.value] = selector.value.toIntOrNull() ?: return null
         }
         command = consoleWord(input, selector.end) ?: return null
     }
     if (host.value == "fastboot") {
+        if (timeoutOptions.isNotEmpty() && command.value !in setOf("download", "flash")) return null
+        if (command.value == "download" && "--flash-timeout" in timeoutOptions) return null
+        val defaults = FastbootTimeouts()
+        val timeouts = defaults.copy(
+            dataSeconds = timeoutOptions["--data-timeout"] ?: defaults.dataSeconds,
+            flashSeconds = timeoutOptions["--flash-timeout"] ?: defaults.flashSeconds,
+            totalSeconds = timeoutOptions["--total-timeout"] ?: defaults.totalSeconds,
+        )
+        if (!timeouts.isValid()) return null
         val args = consoleArguments(input.substring(command.end)) ?: return null
         return when {
             serial == null && slotOption == null && args.isEmpty() && command.value in setOf("help", "--help") -> ConsoleInput.FastbootHelp
@@ -72,11 +89,11 @@ fun parseConsoleInput(input: String): ConsoleInput? {
             slotOption == null && command.value == "reboot" && args == listOf("bootloader") -> ConsoleInput.FastbootReboot("bootloader", serial)
             slotOption == null && command.value == "reboot" && args == listOf("fastboot") -> ConsoleInput.FastbootReboot("fastboot", serial)
             slotOption == null && command.value == "reboot-bootloader" && args.isEmpty() -> ConsoleInput.FastbootReboot("bootloader", serial)
-            slotOption == null && command.value == "download" && args == listOf("@file") -> ConsoleInput.FastbootDownload(serial)
+            slotOption == null && command.value == "download" && args == listOf("@file") -> ConsoleInput.FastbootDownload(serial, timeouts)
             command.value == "flash" && args.size == 2 && validFastbootPartition(args[0]) && args[1] == "@file" &&
                 !(slotOption == "all" && hasFastbootSlotSuffix(args[0])) ->
                 ConsoleInput.FastbootFlash(args[0], if (slotOption == "all") FastbootSlotPolicy.ALL
-                    else FastbootSlotPolicy.CURRENT, serial)
+                    else FastbootSlotPolicy.CURRENT, serial, timeouts)
             else -> null
         }
     }

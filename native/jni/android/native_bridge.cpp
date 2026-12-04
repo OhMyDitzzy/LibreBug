@@ -252,23 +252,29 @@ jint startFastbootReboot(JNIEnv*, jobject, jlong id, jlong generation, jint targ
     } catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
-jint startFastbootDownload(JNIEnv*, jobject, jlong id, jlong generation, jint fd) noexcept {
-    if (fd < 0) { return LIBUSB_ERROR_INVALID_PARAM; }
-    try { return librebug::usbSessions().startFastbootDownload(id, generation, fd); }
+jint startFastbootDownload(JNIEnv*, jobject, jlong id, jlong generation, jint fd,
+                           jint dataSeconds, jint flashSeconds, jint totalSeconds) noexcept {
+    const librebug::FastbootTransferTimeouts timeouts{std::chrono::seconds(dataSeconds),
+        std::chrono::seconds(flashSeconds), std::chrono::seconds(totalSeconds)};
+    if (fd < 0 || !timeouts.valid()) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try { return librebug::usbSessions().startFastbootDownload(id, generation, fd, timeouts); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
 jint startFastbootFlash(JNIEnv* env, jobject, jlong id, jlong generation, jint fd,
-                        jstring partition, jint slotPolicy) noexcept {
+                        jstring partition, jint slotPolicy, jint dataSeconds,
+                        jint flashSeconds, jint totalSeconds) noexcept {
+    const librebug::FastbootTransferTimeouts timeouts{std::chrono::seconds(dataSeconds),
+        std::chrono::seconds(flashSeconds), std::chrono::seconds(totalSeconds)};
     if (fd < 0 || slotPolicy < 0 || slotPolicy > static_cast<jint>(librebug::FastbootSlotPolicy::All) ||
-        partition == nullptr) { return LIBUSB_ERROR_INVALID_PARAM; }
+        partition == nullptr || !timeouts.valid()) { return LIBUSB_ERROR_INVALID_PARAM; }
     try {
         std::string name;
         if (!utf16ToUtf8(env, partition, &name) || !librebug::validFastbootPartition(name)) {
             return LIBUSB_ERROR_INVALID_PARAM;
         }
         return librebug::usbSessions().startFastbootFlash(id, generation, fd, std::move(name),
-            static_cast<librebug::FastbootSlotPolicy>(slotPolicy));
+            static_cast<librebug::FastbootSlotPolicy>(slotPolicy), timeouts);
     } catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
@@ -431,8 +437,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeStartAdbSync", "(JJIILjava/lang/String;)I", reinterpret_cast<void*>(startAdbSync)},
         {"nativeStartFastbootGetvar", "(JJ[B)I", reinterpret_cast<void*>(startFastbootGetvar)},
         {"nativeStartFastbootReboot", "(JJI)I", reinterpret_cast<void*>(startFastbootReboot)},
-        {"nativeStartFastbootDownload", "(JJI)I", reinterpret_cast<void*>(startFastbootDownload)},
-        {"nativeStartFastbootFlash", "(JJILjava/lang/String;I)I", reinterpret_cast<void*>(startFastbootFlash)},
+        {"nativeStartFastbootDownload", "(JJIIII)I", reinterpret_cast<void*>(startFastbootDownload)},
+        {"nativeStartFastbootFlash", "(JJILjava/lang/String;IIII)I", reinterpret_cast<void*>(startFastbootFlash)},
         {"nativeConfirmFastbootFlash", "(JJZ)I", reinterpret_cast<void*>(confirmFastbootFlash)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
         {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},

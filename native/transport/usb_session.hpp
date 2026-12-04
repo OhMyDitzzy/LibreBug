@@ -79,8 +79,9 @@ public:
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
     int startFastbootGetvar(std::string variable) noexcept;
     int startFastbootReboot(FastbootRebootTarget target) noexcept;
-    int startFastbootDownload(int borrowedFd) noexcept;
-    int startFastbootFlash(int borrowedFd, std::string partition, FastbootSlotPolicy slotPolicy) noexcept;
+    int startFastbootDownload(int borrowedFd, FastbootTransferTimeouts timeouts = {}) noexcept;
+    int startFastbootFlash(int borrowedFd, std::string partition, FastbootSlotPolicy slotPolicy,
+                           FastbootTransferTimeouts timeouts = {}) noexcept;
     int confirmFastbootFlash(bool approve) noexcept;
     int startAdbShell(std::string command) noexcept;
     int writeAdbShellInput(std::vector<std::uint8_t> data) noexcept;
@@ -119,9 +120,11 @@ public:
                                                      std::int64_t generation) const noexcept;
     int startFastbootGetvar(std::int64_t id, std::int64_t generation, std::string variable) noexcept;
     int startFastbootReboot(std::int64_t id, std::int64_t generation, FastbootRebootTarget target) noexcept;
-    int startFastbootDownload(std::int64_t id, std::int64_t generation, int borrowedFd) noexcept;
+    int startFastbootDownload(std::int64_t id, std::int64_t generation, int borrowedFd,
+                              FastbootTransferTimeouts timeouts = {}) noexcept;
     int startFastbootFlash(std::int64_t id, std::int64_t generation, int borrowedFd,
-                           std::string partition, FastbootSlotPolicy slotPolicy) noexcept;
+                           std::string partition, FastbootSlotPolicy slotPolicy,
+                           FastbootTransferTimeouts timeouts = {}) noexcept;
     int confirmFastbootFlash(std::int64_t id, std::int64_t generation, bool approve) noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
     int writeAdbShellInput(std::int64_t id, std::int64_t generation, std::vector<std::uint8_t> data) noexcept;

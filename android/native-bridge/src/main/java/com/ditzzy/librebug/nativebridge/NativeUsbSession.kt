@@ -113,12 +113,16 @@ object NativeUsbSession {
     fun startFastbootReboot(id: Long, generation: Long, target: FastbootRebootTarget): Int =
         NativeBridge.startFastbootReboot(id, generation, target.ordinal)
 
-    fun startFastbootDownload(id: Long, generation: Long, fd: Int): Int =
-        NativeBridge.startFastbootDownload(id, generation, fd)
+    fun startFastbootDownload(id: Long, generation: Long, fd: Int, timeouts: FastbootTimeouts = FastbootTimeouts()): Int {
+        require(timeouts.isValid())
+        return NativeBridge.startFastbootDownload(id, generation, fd, timeouts)
+    }
 
     fun startFastbootFlash(id: Long, generation: Long, fd: Int, partition: String,
-                           slotPolicy: FastbootSlotPolicy): Int =
-        NativeBridge.startFastbootFlash(id, generation, fd, partition, slotPolicy.ordinal)
+                           slotPolicy: FastbootSlotPolicy, timeouts: FastbootTimeouts = FastbootTimeouts()): Int {
+        require(timeouts.isValid())
+        return NativeBridge.startFastbootFlash(id, generation, fd, partition, slotPolicy.ordinal, timeouts)
+    }
 
     fun confirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int =
         NativeBridge.confirmFastbootFlash(id, generation, approve)
