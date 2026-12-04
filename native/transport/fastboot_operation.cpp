@@ -728,7 +728,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             }
             value.clear();
             remoteFailure = false;
-            if (!finalResponse(totalDeadline, &value, &remoteFailure)) { return remoteFailure; }
+            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr)) { return remoteFailure; }
             if (!sourceUnchanged()) {
                 append("Image changed during transfer; the partition was not flashed.\n", true);
                 return fail(AdbServiceOperationError::SourceIo);
@@ -765,7 +765,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             }
             value.clear();
             remoteFailure = false;
-            if (!finalResponse(totalDeadline, &value, &remoteFailure)) { return remoteFailure; }
+            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr)) { return remoteFailure; }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::OkayReceived;
