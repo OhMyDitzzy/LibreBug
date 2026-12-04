@@ -27,6 +27,11 @@
     <string name="console_sending">[*] Sending %1$s to %2$s… %3$s</string>
     <string name="console_start_fastboot_download">[i] Starting to download %1$s into bootloader RAM</string>
     <string name="console_fastboot_downloading">[*] Sending %1$s to bootloader RAM… %2$s</string>
+    <string name="console_start_fastboot_erase">[i] Starting to erase %1$s</string>
+    <string name="console_fastboot_erasing">[*] Erasing %1$s… %2$s</string>
+    <string name="console_fastboot_erase_confirm_title">Erase partition?</string>
+    <string name="console_fastboot_erase_confirm_target">Target: %1$s\nAll contents of the listed partitions will be removed. This does not format a filesystem. Review the resolved partition, slot, size, and mode below.</string>
+    <string name="console_fastboot_erase_confirm_button">Erase</string>
     <string name="console_start_fastboot_flash">[i] Starting to flash %1$s</string>
     <string name="console_fastboot_flashing">[*] Flashing %1$s to %2$s… %3$s</string>
     <string name="console_fastboot_flash_confirm_title">Confirm Fastboot flash</string>

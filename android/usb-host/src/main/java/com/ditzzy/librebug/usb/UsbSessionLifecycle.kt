@@ -127,7 +127,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                           transferName: String? = null, remotePath: String? = null,
                           interactiveShell: Boolean = false): Long? {
         val fastboot = kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT,
-            AdbOperationKind.FASTBOOT_DOWNLOAD, AdbOperationKind.FASTBOOT_FLASH)
+            AdbOperationKind.FASTBOOT_DOWNLOAD, AdbOperationKind.FASTBOOT_FLASH, AdbOperationKind.FASTBOOT_ERASE)
         val protocol = if (fastboot) UsbProtocol.FASTBOOT else UsbProtocol.ADB
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
@@ -187,7 +187,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                 rebootObservation else operation.rebootObservation,
             rebootFailureObserved = operation.rebootFailureObserved || rebootFailureObserved,
             fastbootRebootTarget = fastbootRebootTarget ?: operation.fastbootRebootTarget,
-            fastbootCommandDelivery = if (operation.kind == AdbOperationKind.FASTBOOT_FLASH)
+            fastbootCommandDelivery = if (operation.kind in listOf(AdbOperationKind.FASTBOOT_FLASH, AdbOperationKind.FASTBOOT_ERASE))
                 fastbootCommandDelivery else if (fastbootCommandDelivery.ordinal > operation.fastbootCommandDelivery.ordinal)
                     fastbootCommandDelivery else operation.fastbootCommandDelivery,
             fastbootFlashAwaitingConfirmation = fastbootFlashAwaitingConfirmation,

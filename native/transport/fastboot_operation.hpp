@@ -47,6 +47,9 @@ public:
     bool submitDownload(UniqueFd source, FastbootTransferTimeouts timeouts = {}) noexcept;
     bool submitFlash(UniqueFd source, std::string partition, FastbootSlotPolicy slotPolicy,
                      FastbootTransferTimeouts timeouts = {}) noexcept;
+    bool submitErase(std::string partition, FastbootSlotPolicy slotPolicy,
+                     FastbootTransferTimeouts timeouts = {}) noexcept;
+    // Flash and erase share the immutable plan confirmation gate.
     bool confirmFlash(bool approve) noexcept;
     void cancel() noexcept;
     void join() noexcept;
@@ -57,8 +60,11 @@ private:
     void run() noexcept;
     bool execute(const std::string& command, bool reboot) noexcept;
     bool executeDownload(UniqueFd source, std::uint64_t length, const FastbootTransferTimeouts& timeouts) noexcept;
-    bool executeFlash(UniqueFd source, std::uint64_t length, const std::string& partition,
-                      FastbootSlotPolicy slotPolicy, const FastbootTransferTimeouts& timeouts) noexcept;
+    bool submitPartition(UniqueFd source, std::string partition, FastbootSlotPolicy slotPolicy,
+                         FastbootTransferTimeouts timeouts, bool erasing) noexcept;
+    bool executePartition(UniqueFd source, std::uint64_t length, const std::string& partition,
+                          FastbootSlotPolicy slotPolicy, const FastbootTransferTimeouts& timeouts,
+                          bool erasing) noexcept;
     void append(std::string_view text, bool error = false);
     void appendRebootTarget(FastbootRebootTarget target);
     bool fail(AdbServiceOperationError error, AdbIoStatus io = AdbIoStatus::Ok) noexcept;

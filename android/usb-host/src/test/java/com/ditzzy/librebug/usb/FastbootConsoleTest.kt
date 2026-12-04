@@ -105,6 +105,60 @@ class FastbootConsoleTest {
         )) assertNull(input, parseConsoleInput(input))
     }
 
+    @Test fun eraseUsesTheSelectedTargetAndPartitionPlanWithoutAnAttachment() {
+        assertEquals(ConsoleInput.FastbootErase("userdata", FastbootSlotPolicy.CURRENT),
+            parseConsoleInput("fastboot erase userdata"))
+        assertEquals(ConsoleInput.FastbootErase("boot_a", FastbootSlotPolicy.CURRENT, "SERIAL"),
+            parseConsoleInput("fastboot -s SERIAL --slot current erase boot_a"))
+        assertEquals(ConsoleInput.FastbootErase("boot", FastbootSlotPolicy.ALL, "SERIAL",
+            FastbootTimeouts(flashSeconds = 1800, totalSeconds = 14400)),
+            parseConsoleInput("fastboot --flash-timeout 1800 --slot all -s SERIAL --total-timeout 14400 erase boot"))
+        for (input in listOf("fastboot erase", "fastboot erase userdata @file", "fastboot -w",
+            "fastboot --slot all erase boot_a", "fastboot --slot all erase boot_b",
+            "fastboot --slot a erase boot", "fastboot erase ../userdata", "fastboot erase -a",
+            "fastboot erase 'user data'", "fastboot erase userdata;reboot", "fastboot erase userdata\n",
+            "fastboot erase userdata --slot all", "fastboot --data-timeout 300 erase userdata",
+            "fastboot --flash-timeout 0 erase userdata", "fastboot --flash-timeout 7201 erase userdata",
+            "fastboot --flash-timeout 1800 --total-timeout 1799 erase userdata",
+            "fastboot --total-timeout 86401 erase userdata", "fastboot --flash-timeout 900 --flash-timeout 900 erase userdata",
+            "adb erase userdata", "adb --slot all erase boot")) assertNull(input, parseConsoleInput(input))
+        assertNotNull(parseConsoleInput("fastboot erase " + "x".repeat(57)))
+        assertNull(parseConsoleInput("fastboot erase " + "x".repeat(58)))
+    }
+
+    @Test fun eraseLifecycleKeepsSlotDeliveryAndRejectsStaleUpdates() {
+        val adbLifecycle = UsbSessionLifecycle().apply { devices(listOf(adb)) }
+        val adbRequest = adbLifecycle.begin(adb)!!
+        adbLifecycle.launch(adbRequest.generation)
+        adbLifecycle.opened(adbRequest.generation)
+        assertNull(adbLifecycle.beginAdbOperation(adbRequest.generation, "fastboot erase userdata",
+            AdbOperationKind.FASTBOOT_ERASE))
+
+        val lifecycle = UsbSessionLifecycle().apply { devices(listOf(selected)) }
+        val request = lifecycle.begin(selected)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        val id = lifecycle.beginAdbOperation(request.generation, "fastboot --slot all erase boot",
+            AdbOperationKind.FASTBOOT_ERASE, remotePath = "boot")!!
+        lifecycle.updateAdbOperation(request.generation, id, "plan", "", false, false, 0, false,
+            AdbOperationPhase.RUNNING, fastbootFlashAwaitingConfirmation = true)
+        assertTrue(lifecycle.state.value.adbOperation!!.fastbootFlashAwaitingConfirmation)
+        assertNull(lifecycle.state.value.adbOperation!!.transferName)
+        for (delivery in listOf(FastbootCommandDelivery.OKAY_RECEIVED, FastbootCommandDelivery.NOT_STARTED,
+            FastbootCommandDelivery.SENT)) {
+            lifecycle.updateAdbOperation(request.generation, id, "results", "", false, false, 0, false,
+                AdbOperationPhase.RUNNING, fastbootCommandDelivery = delivery)
+            assertEquals(delivery, lifecycle.state.value.adbOperation!!.fastbootCommandDelivery)
+        }
+        assertFalse(lifecycle.state.value.adbOperation!!.fastbootFlashAwaitingConfirmation)
+        assertNull(lifecycle.beginAdbOperation(request.generation, "fastboot erase cache", AdbOperationKind.FASTBOOT_ERASE))
+        lifecycle.disconnect("detached", detached = true)
+        val detached = lifecycle.state.value
+        lifecycle.updateAdbOperation(request.generation, id, "OKAY stale", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE, fastbootCommandDelivery = FastbootCommandDelivery.OKAY_RECEIVED)
+        assertEquals(detached, lifecycle.state.value)
+    }
+
     @Test fun unsupportedOrMalformedCommandsCannotSendArbitraryFastbootWrites() {
         for (input in listOf("fastboot", "fastboot getvar", "fastboot getvar product extra", "fastboot getvar 'a b'",
                 "fastboot getvar product;reboot", "fastboot getvar product | cat", "fastboot getvar x\n",
@@ -114,7 +168,7 @@ class FastbootConsoleTest {
                 "fastboot getvar -a", "fastboot getvar é", "fastboot getvar x\u0000", "fastboot getvar 'bad\u001b'",
                 "fastboot flash boot @file extra", "fastboot --slot all getvar current-slot",
                 "fastboot --slot all --slot current flash boot @file", "fastboot --slot slot-c flash boot @file",
-                "fastboot flash boot image.img", "fastboot erase userdata",
+                "fastboot flash boot image.img", "fastboot erase userdata extra",
                 "fastboot reboot recovery", "fastboot reboot bootloader extra", "fastboot reboot-fastboot",
                 "fastboot download", "fastboot download image.img", "fastboot download @file extra",
                 "fastboot oem unlock", "fastboot shell id")) {

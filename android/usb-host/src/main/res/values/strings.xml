@@ -38,7 +38,7 @@
     <string name="usb_adb_shell_output_truncated">Output truncated at the display limit.</string>
     <string name="usb_adb_shell_stdout">stdout</string>
     <string name="usb_adb_shell_stderr">stderr</string>
-    <string name="usb_fastboot_ready">Fastboot ready · getvar and reboot</string>
+    <string name="usb_fastboot_ready">Fastboot ready</string>
     <string name="usb_fastboot_not_ready">Connect a Fastboot interface using Devices before running a command.</string>
     <string name="usb_fastboot_serial_not_found">No accessible Fastboot device matches that exact USB serial. Check fastboot devices.</string>
     <string name="usb_fastboot_different_target">That serial belongs to another Fastboot device. Select and connect it using Devices first.</string>
@@ -61,6 +61,11 @@
     <string name="usb_fastboot_download_cancelled">Fastboot download cancelled after %1$d bytes. The bootloader buffer may be incomplete.</string>
     <string name="usb_fastboot_download_failed">Fastboot download failed (error %1$d, transport %2$d) after %3$d bytes. Reconnect before another download.</string>
     <string name="usb_fastboot_download_too_large">Image size %1$d exceeds the target limit; no image bytes were sent.</string>
+    <string name="usb_fastboot_erase_start_failed">Could not start Fastboot erase (code %1$d). Check the partition and connected Fastboot target.</string>
+    <string name="usb_fastboot_erase_failed">Fastboot erase stopped before sending the erase command for the current partition (error %1$d, transport %2$d). Review any earlier acknowledged partitions before continuing.</string>
+    <string name="usb_fastboot_erase_uncertain">The erase command may have reached the device, but its result was not confirmed. Reconnect and inspect the target before continuing.</string>
+    <string name="usb_fastboot_erase_acknowledged">The target acknowledged the current erase before cancellation. Review the results for all requested partitions.</string>
+    <string name="usb_fastboot_erase_before_command">Erase cancelled before the command for the current partition. Review any earlier acknowledged partitions.</string>
     <string name="usb_fastboot_flash_start_failed">Could not start the Fastboot flash (code %1$d). Select a non-empty image and a connected Fastboot target.</string>
     <string name="usb_fastboot_flash_cancelled_before_write">Flash cancelled before the flash command. %1$d image bytes were transferred; the partition was not written.</string>
     <string name="usb_fastboot_flash_cancelled_uncertain">Flash stopped after %1$d image bytes. The target may have changed; inspect it before retrying.</string>
@@ -69,7 +74,7 @@
     <string name="usb_fastboot_flash_timeout_before_write">Download timed out after %1$d image bytes, before flashing the current partition. Re-enter Fastboot on the target before another command.</string>
     <string name="usb_fastboot_flash_detached_before_write">USB disconnected after %1$d image bytes, before flashing the current partition. Re-enter Fastboot on the target before another command.</string>
     <string name="usb_fastboot_flash_failed_before_write">Fastboot stopped before flashing the current partition (error %1$d, transport %2$d; %3$d image bytes transferred). Re-enter Fastboot on the target before another command.</string>
-    <string name="usb_fastboot_transfer_session_closed">LibreBug closed the USB session after an interrupted Fastboot transfer. Re-enter Fastboot on the target before reconnecting.</string>
+    <string name="usb_fastboot_transfer_session_closed">LibreBug closed the USB session after an interrupted Fastboot operation. Re-enter Fastboot on the target before reconnecting.</string>
     <string name="usb_fastboot_flash_timeout">Fastboot flash timed out. The target may still have changed; reconnect and inspect it before retrying.</string>
     <string name="usb_fastboot_flash_detached">USB disconnected during flash. The target may have changed; reconnect and inspect it before retrying.</string>
     <string name="usb_fastboot_flash_provider_failed">The selected image provider reported an error before writing. The partition was not flashed.</string>

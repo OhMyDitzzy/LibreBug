@@ -25,7 +25,7 @@ import java.nio.ByteOrder
 
 enum class AdbRebootTarget(val code: Int) { NORMAL(0), BOOTLOADER(1), RECOVERY(2) }
 // Append-only console operation codes shared with native snapshots.
-enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR, FASTBOOT_REBOOT, FASTBOOT_DOWNLOAD, FASTBOOT_FLASH }
+enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR, FASTBOOT_REBOOT, FASTBOOT_DOWNLOAD, FASTBOOT_FLASH, FASTBOOT_ERASE }
 enum class FastbootRebootTarget { SYSTEM, BOOTLOADER, FASTBOOTD }
 enum class FastbootSlotPolicy { CURRENT, ALL }
 enum class FastbootCommandDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, OKAY_RECEIVED }
@@ -53,6 +53,7 @@ data class NativeAdbOperationSnapshot(
     val transferLengthKnown: Boolean,
     val fastbootRebootTarget: FastbootRebootTarget? = null,
     val fastbootCommandDelivery: FastbootCommandDelivery? = null,
+    // Flash and erase share the confirmation field in the native snapshot.
     val fastbootFlashAwaitingConfirmation: Boolean = false,
     val fastbootFlashCommitReady: Boolean = false,
     val fastbootFlashCommitSequence: Int = 0,
@@ -124,6 +125,12 @@ object NativeUsbSession {
         return NativeBridge.startFastbootFlash(id, generation, fd, partition, slotPolicy.ordinal, timeouts)
     }
 
+    fun startFastbootErase(id: Long, generation: Long, partition: String, slotPolicy: FastbootSlotPolicy,
+                           timeouts: FastbootTimeouts = FastbootTimeouts()): Int {
+        require(timeouts.isValid())
+        return NativeBridge.startFastbootErase(id, generation, partition, slotPolicy.ordinal, timeouts)
+    }
+
     fun confirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int =
         NativeBridge.confirmFastbootFlash(id, generation, approve)
 
@@ -149,6 +156,7 @@ object NativeUsbSession {
         val kindIndex = buffer.int
         require(kindIndex in AdbOperationKind.values().indices)
         val kind = AdbOperationKind.values()[kindIndex]
+        val partitionWrite = kind in listOf(AdbOperationKind.FASTBOOT_FLASH, AdbOperationKind.FASTBOOT_ERASE)
         val rebootTargetIndex = buffer.int
         val deliveryIndex = buffer.int
         val observationIndex = buffer.int
@@ -171,7 +179,7 @@ object NativeUsbSession {
             rebootTarget = AdbRebootTarget.NORMAL
             delivery = AdbRebootDelivery.NOT_STARTED
             observation = AdbRebootObservation.NONE
-        } else if (kind == AdbOperationKind.FASTBOOT_FLASH) {
+        } else if (partitionWrite) {
             require(rebootTargetIndex in FastbootRebootTarget.values().indices &&
                 deliveryIndex in FastbootCommandDelivery.values().indices && observationIndex in 0..2)
             fastbootRebootTarget = null
@@ -208,8 +216,8 @@ object NativeUsbSession {
         buffer.get(stdout)
         buffer.get(stderr)
         return NativeAdbOperationSnapshot(status, error, channelError, streamError, decoderError,
-            shellV2, if (kind == AdbOperationKind.FASTBOOT_FLASH) false else exitCodeKnown,
-            if (kind == AdbOperationKind.FASTBOOT_FLASH) 0 else exitCode, outputTruncated, stdout, stderr, kind, rebootTarget,
+            shellV2, if (partitionWrite) false else exitCodeKnown,
+            if (partitionWrite) 0 else exitCode, outputTruncated, stdout, stderr, kind, rebootTarget,
             delivery, observation, transferBytes, transferLength, transferLengthKnown,
             fastbootRebootTarget, fastbootCommandDelivery, fastbootFlashAwaitingConfirmation,
             fastbootFlashCommitReady, fastbootFlashCommitSequence)

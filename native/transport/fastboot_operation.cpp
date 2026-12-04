@@ -100,6 +100,7 @@ bool FastbootOperation::submit(std::string variable) noexcept {
         reboot_ = false;
         downloading_ = false;
         flashing_ = false;
+        flashDeclined_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootGetvar;
         snapshot_.status = AdbServiceOperationStatus::Running;
@@ -127,6 +128,7 @@ bool FastbootOperation::submitReboot(FastbootRebootTarget target) noexcept {
         reboot_ = true;
         downloading_ = false;
         flashing_ = false;
+        flashDeclined_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootReboot;
         snapshot_.fastbootRebootTarget = target;
@@ -158,6 +160,7 @@ bool FastbootOperation::submitDownload(UniqueFd source, FastbootTransferTimeouts
         downloading_ = true;
         reboot_ = false;
         flashing_ = false;
+        flashDeclined_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootDownload;
         snapshot_.status = AdbServiceOperationStatus::Running;
@@ -177,11 +180,19 @@ bool FastbootOperation::submitDownload(UniqueFd source, FastbootTransferTimeouts
 }
 bool FastbootOperation::submitFlash(UniqueFd source, std::string partition,
                                     FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts) noexcept {
+    return submitPartition(std::move(source), std::move(partition), slotPolicy, timeouts, false);
+}
+bool FastbootOperation::submitErase(std::string partition, FastbootSlotPolicy slotPolicy,
+                                    FastbootTransferTimeouts timeouts) noexcept {
+    return submitPartition(UniqueFd{}, std::move(partition), slotPolicy, timeouts, true);
+}
+bool FastbootOperation::submitPartition(UniqueFd source, std::string partition,
+    FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts, bool erasing) noexcept {
     static_assert(sizeof(off_t) >= 8, "Fastboot flash requires 64-bit file offsets");
     if (timeout_.count() <= 0 || !timeouts.valid() || !validFastbootPartition(partition) ||
         (slotPolicy != FastbootSlotPolicy::Current && slotPolicy != FastbootSlotPolicy::All)) { return false; }
     std::uint64_t length = 0;
-    if (!fastbootDownloadFileLength(source.get(), &length)) { return false; }
+    if (!erasing && !fastbootDownloadFileLength(source.get(), &length)) { return false; }
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopping_ || !usable_ || queued_ || snapshot_.status == AdbServiceOperationStatus::Running) { return false; }
     try {
@@ -197,10 +208,10 @@ bool FastbootOperation::submitFlash(UniqueFd source, std::string partition,
         downloading_ = false;
         reboot_ = false;
         snapshot_ = {};
-        snapshot_.kind = AdbOperationKind::FastbootFlash;
+        snapshot_.kind = erasing ? AdbOperationKind::FastbootErase : AdbOperationKind::FastbootFlash;
         snapshot_.status = AdbServiceOperationStatus::Running;
         snapshot_.transferLength = length;
-        snapshot_.transferLengthKnown = true;
+        snapshot_.transferLengthKnown = !erasing;
         queued_ = true;
         if (!thread_.joinable()) { thread_ = std::thread([this] { run(); }); }
         changed_.notify_all();
@@ -215,7 +226,8 @@ bool FastbootOperation::submitFlash(UniqueFd source, std::string partition,
 }
 bool FastbootOperation::confirmFlash(bool approve) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (stopping_ || snapshot_.kind != AdbOperationKind::FastbootFlash ||
+    if (stopping_ || (snapshot_.kind != AdbOperationKind::FastbootFlash &&
+                      snapshot_.kind != AdbOperationKind::FastbootErase) ||
         snapshot_.status != AdbServiceOperationStatus::Running ||
         (!snapshot_.fastbootFlashAwaitingConfirmation && !snapshot_.fastbootFlashCommitReady) ||
         flashDecisionMade_) { return false; }
@@ -279,6 +291,7 @@ void FastbootOperation::run() noexcept {
         const auto reboot = reboot_;
         const auto downloading = downloading_;
         const auto flashing = flashing_;
+        const bool erasing = snapshot_.kind == AdbOperationKind::FastbootErase;
         const auto slotPolicy = flashSlotPolicy_;
         const auto length = downloadLength_;
         const auto timeouts = transferTimeouts_;
@@ -287,7 +300,7 @@ void FastbootOperation::run() noexcept {
         flashing_ = false;
         queued_ = false;
         lock.unlock();
-        const bool reusable = flashing ? executeFlash(std::move(source), length, command, slotPolicy, timeouts) :
+        const bool reusable = flashing ? executePartition(std::move(source), length, command, slotPolicy, timeouts, erasing) :
             downloading ? executeDownload(std::move(source), length, timeouts) : execute(command, reboot);
         // A failed exchange may leave unread replies. Never reuse it for another command.
         if (!reusable) { transport_.cancel(); }
@@ -473,9 +486,9 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length,
     } catch (...) { return fail(AdbServiceOperationError::AllocationFailure); }
 }
 
-bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
+bool FastbootOperation::executePartition(UniqueFd source, std::uint64_t length,
                                      const std::string& partition,
-                                     FastbootSlotPolicy slotPolicy, const FastbootTransferTimeouts& timeouts) noexcept {
+                                     FastbootSlotPolicy slotPolicy, const FastbootTransferTimeouts& timeouts, bool erasing) noexcept {
     try {
         using Clock = std::chrono::steady_clock;
         auto invalid = [this](std::string_view message) {
@@ -553,8 +566,8 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             return false;
         };
         struct stat before{};
-        if (source.get() < 0 || fstat(source.get(), &before) != 0 || !S_ISREG(before.st_mode) ||
-            before.st_size <= 0 || static_cast<std::uint64_t>(before.st_size) != length) {
+        if (!erasing && (source.get() < 0 || fstat(source.get(), &before) != 0 || !S_ISREG(before.st_mode) ||
+            before.st_size <= 0 || static_cast<std::uint64_t>(before.st_size) != length)) {
             return invalid("Selected image is not a stable regular file.");
         }
         const auto sourceUnchanged = [&]() {
@@ -565,49 +578,51 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                 current.st_mtim.tv_nsec == before.st_mtim.tv_nsec && current.st_ctim.tv_sec == before.st_ctim.tv_sec &&
                 current.st_ctim.tv_nsec == before.st_ctim.tv_nsec;
         };
-        std::array<std::uint8_t, 4> magic{};
-        std::size_t magicBytes = 0;
-        while (magicBytes < magic.size()) {
-            const auto result = pread(source.get(), magic.data() + magicBytes, magic.size() - magicBytes,
-                static_cast<off_t>(magicBytes));
-            if (result < 0 && errno == EINTR) { continue; }
-            if (result <= 0) { return invalid("Could not inspect the selected image."); }
-            magicBytes += static_cast<std::size_t>(result);
-        }
-        if (!sourceUnchanged()) {
-            return invalid("Could not inspect the selected image.");
-        }
-        if (magic == std::array<std::uint8_t, 4>{0x3a, 0xff, 0x26, 0xed}) {
-            return invalid("Android sparse images are not supported yet. No partition data was sent.");
-        }
-        const auto asciiLower = [](char value) {
-            return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
-        };
-        bool isSuperPartition = false;
-        for (const std::string_view reserved : {"super", "super_a", "super_b"}) {
-            if (partition.size() != reserved.size()) { continue; }
-            isSuperPartition = true;
-            for (std::size_t index = 0; index < partition.size(); ++index) {
-                if (asciiLower(partition[index]) != reserved[index]) {
-                    isSuperPartition = false;
-                    break;
-                }
-            }
-            if (isSuperPartition) { break; }
-        }
-        if (isSuperPartition) {
-            return invalid("The super partition needs a separate metadata-aware workflow. No data was sent.");
-        }
-
         bool remoteFailure = false;
         std::string value;
-        std::uint64_t downloadLimit = 0;
-        if (!query("max-download-size", &value, &remoteFailure, nullptr)) { return remoteFailure; }
-        if (!parseFastbootMaxDownloadSize(value, &downloadLimit)) {
-            return invalid("Target returned an invalid max-download-size. No partition data was sent.");
-        }
-        if (length > downloadLimit || length > std::numeric_limits<std::uint32_t>::max()) {
-            return invalid("Image exceeds the target download limit. No partition data was sent.");
+        if (!erasing) {
+            std::array<std::uint8_t, 4> magic{};
+            std::size_t magicBytes = 0;
+            while (magicBytes < magic.size()) {
+                const auto result = pread(source.get(), magic.data() + magicBytes, magic.size() - magicBytes,
+                    static_cast<off_t>(magicBytes));
+                if (result < 0 && errno == EINTR) { continue; }
+                if (result <= 0) { return invalid("Could not inspect the selected image."); }
+                magicBytes += static_cast<std::size_t>(result);
+            }
+            if (!sourceUnchanged()) {
+                return invalid("Could not inspect the selected image.");
+            }
+            if (magic == std::array<std::uint8_t, 4>{0x3a, 0xff, 0x26, 0xed}) {
+                return invalid("Android sparse images are not supported yet. No partition data was sent.");
+            }
+            const auto asciiLower = [](char value) {
+                return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
+            };
+            bool isSuperPartition = false;
+            for (const std::string_view reserved : {"super", "super_a", "super_b"}) {
+                if (partition.size() != reserved.size()) { continue; }
+                isSuperPartition = true;
+                for (std::size_t index = 0; index < partition.size(); ++index) {
+                    if (asciiLower(partition[index]) != reserved[index]) {
+                        isSuperPartition = false;
+                        break;
+                    }
+                }
+                if (isSuperPartition) { break; }
+            }
+            if (isSuperPartition) {
+                return invalid("The super partition needs a separate metadata-aware workflow. No data was sent.");
+            }
+
+            std::uint64_t downloadLimit = 0;
+            if (!query("max-download-size", &value, &remoteFailure, nullptr)) { return remoteFailure; }
+            if (!parseFastbootMaxDownloadSize(value, &downloadLimit)) {
+                return invalid("Target returned an invalid max-download-size. No partition data was sent.");
+            }
+            if (length > downloadLimit || length > std::numeric_limits<std::uint32_t>::max()) {
+                return invalid("Image exceeds the target download limit. No partition data was sent.");
+            }
         }
 
         std::vector<std::string> targets;
@@ -639,6 +654,9 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         plan.reserve(targets.size());
         bool hasLogical = false;
         for (const auto& target : targets) {
+            if (!validFastbootPartition(target)) {
+                return invalid("Resolved partition name exceeds the command limit. No partition command was sent.");
+            }
             value.clear();
             bool logical = false;
             std::string logicalQueryFailure;
@@ -650,11 +668,12 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                     snapshot_.error = AdbServiceOperationError::RemoteFailure;
                     return true;
                 }
-                if (!isKnownPhysicalBootPartition(target)) {
-                    return invalid("Target does not support is-logical; refusing to flash an unclassified partition. No partition data was sent.");
+                if (!isKnownPhysicalBootPartition(target) && !(erasing &&
+                    (target == "userdata" || target == "cache" || target == "metadata" || target == "super"))) {
+                    return invalid("Target does not support is-logical; refusing an unclassified partition. No partition command was sent.");
                 }
                 append("[i] Target does not support is-logical; treating "); append(target);
-                append(" as a physical boot partition.\n");
+                append(erasing ? " as a physical partition.\n" : " as a physical boot partition.\n");
                 logical = false;
             } else if (!parseYesNo(value, &logical)) {
                 return invalid("Target returned an unknown is-logical value. No partition data was sent.");
@@ -667,7 +686,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             value.clear();
             if (!query("is-userspace", &value, &remoteFailure, nullptr)) { return remoteFailure; }
             if (!parseYesNo(value, &userspace) || !userspace) {
-                return invalid("Logical partitions must be flashed in fastbootd. Run fastboot reboot fastboot first.");
+                return invalid("Logical partitions require fastbootd. Run fastboot reboot fastboot first.");
             }
         }
         for (auto& target : plan) {
@@ -684,24 +703,31 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         if (length > std::numeric_limits<std::uint64_t>::max() / plan.size()) {
             return invalid("Flash plan size overflowed. No partition data was sent.");
         }
-        {
+        if (!erasing) {
             std::lock_guard<std::mutex> lock(mutex_);
             snapshot_.transferLength = length * plan.size();
             snapshot_.transferLengthKnown = true;
         }
-        append("[i] Flash plan for "); append(partition); append(":\n");
+        append(erasing ? "[i] Erase plan for " : "[i] Flash plan for "); append(partition); append(":\n");
         for (const auto& target : plan) {
             append("[i] "); append(target.name); append(" · ");
             append(std::to_string(target.size)); append(" bytes · ");
             append(target.logical ? "logical" : "physical");
             append(target.logical ? " · fastbootd\n" : "\n");
         }
-        append("[i] Image size: "); append(std::to_string(length)); append(" bytes\n");
-        append("[i] Timeouts: data "); append(std::to_string(timeouts.dataIdle.count() / 1000));
-        append("s, flash "); append(std::to_string(timeouts.flashIdle.count() / 1000));
+        if (!erasing) {
+            append("[i] Image size: "); append(std::to_string(length)); append(" bytes\n");
+            append("[i] Android sparse and super images are not accepted by this raw flash path.\n");
+        }
+        append(erasing ? "[i] Timeouts: erase " : "[i] Timeouts: data ");
+        if (!erasing) {
+            append(std::to_string(timeouts.dataIdle.count() / 1000)); append("s, flash ");
+        }
+        append(std::to_string(timeouts.flashIdle.count() / 1000));
         append("s, total "); append(std::to_string(timeouts.total.count() / 1000)); append("s\n");
-        append("[i] Android sparse and super images are not accepted by this raw flash path.\n");
-        append("[i] Confirm to write the listed partition(s).\n");
+        append(erasing ? "[i] Erase removes partition contents; it does not format a filesystem.\n"
+                         "[i] Confirm to erase the listed partition(s).\n"
+                       : "[i] Confirm to write the listed partition(s).\n");
         {
             std::unique_lock<std::mutex> lock(mutex_);
             snapshot_.fastbootFlashAwaitingConfirmation = true;
@@ -713,120 +739,125 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             if (!decided) {
                 snapshot_.error = AdbServiceOperationError::InvalidArgument;
                 lock.unlock();
-                append("Flash confirmation expired. No partition data was sent.\n", true);
+                append(erasing ? "Erase confirmation expired. No erase command was sent.\n"
+                               : "Flash confirmation expired. No partition data was sent.\n", true);
                 return true;
             }
             if (stopping_) { return false; }
             if (!flashConfirmed_) {
                 snapshot_.error = AdbServiceOperationError::InvalidArgument;
                 lock.unlock();
-                append("Flash cancelled. No partition data was sent.\n");
+                append(erasing ? "Erase cancelled. No erase command was sent.\n"
+                               : "Flash cancelled. No partition data was sent.\n");
                 return true;
             }
         }
-        if (!sourceUnchanged()) {
+        if (!erasing && !sourceUnchanged()) {
             return invalid("Image changed while awaiting confirmation. No partition data was sent.");
         }
 
         const auto totalDeadline = Clock::now() + timeouts.total;
         for (const auto& target : plan) {
-            std::uint64_t sent = 0;
-            const auto beforeFlashFailure = [&](std::string_view stage, bool reusable) {
-                append(stage, true); append(" stopped after ", true); append(std::to_string(sent), true);
-                append("/", true); append(std::to_string(length), true); append(" image bytes for ", true);
-                append(target.name, true); append(". No flash command was sent for this partition.\n", true);
-                return reusable;
-            };
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::NotStarted;
             }
-            char downloadCommand[18]{};
-            const int commandLength = std::snprintf(downloadCommand, sizeof(downloadCommand), "download:%08x",
-                static_cast<unsigned>(length));
-            if (commandLength != 17) { return fail(AdbServiceOperationError::InvalidArgument); }
-            append("[*] Sending "); append(std::to_string(length)); append(" bytes to bootloader RAM...\n");
-            if (!writeExact(std::string_view(downloadCommand, 17), totalDeadline)) {
-                return beforeFlashFailure("Download command", false);
-            }
-            append("[i] Waiting for bootloader DATA response...\n");
-            if (!readDownloadReady(length, totalDeadline, timeouts.dataIdle, &remoteFailure)) {
-                return beforeFlashFailure("Waiting for DATA", remoteFailure);
-            }
-            append("[i] Bootloader accepted download; sending image data...\n");
-            std::array<std::uint8_t, 64 * 1024> buffer{};
-            std::uint64_t offset = 0;
-            while (offset < length) {
-                if (Clock::now() >= totalDeadline) {
-                    return beforeFlashFailure("Sending image data", fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout));
+            if (!erasing) {
+                std::uint64_t sent = 0;
+                const auto beforeFlashFailure = [&](std::string_view stage, bool reusable) {
+                    append(stage, true); append(" stopped after ", true); append(std::to_string(sent), true);
+                    append("/", true); append(std::to_string(length), true); append(" image bytes for ", true);
+                    append(target.name, true); append(". No flash command was sent for this partition.\n", true);
+                    return reusable;
+                };
+                char downloadCommand[18]{};
+                const int commandLength = std::snprintf(downloadCommand, sizeof(downloadCommand), "download:%08x",
+                    static_cast<unsigned>(length));
+                if (commandLength != 17) { return fail(AdbServiceOperationError::InvalidArgument); }
+                append("[*] Sending "); append(std::to_string(length)); append(" bytes to bootloader RAM...\n");
+                if (!writeExact(std::string_view(downloadCommand, 17), totalDeadline)) {
+                    return beforeFlashFailure("Download command", false);
                 }
-                const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), length - offset));
-                std::size_t readCount = 0;
-                while (readCount < count) {
-                    const auto result = pread(source.get(), buffer.data() + readCount, count - readCount,
-                        static_cast<off_t>(offset + readCount));
-                    if (result < 0 && errno == EINTR) { continue; }
-                    if (result <= 0) {
-                        return beforeFlashFailure("Reading image data", fail(AdbServiceOperationError::SourceIo));
+                append("[i] Waiting for bootloader DATA response...\n");
+                if (!readDownloadReady(length, totalDeadline, timeouts.dataIdle, &remoteFailure)) {
+                    return beforeFlashFailure("Waiting for DATA", remoteFailure);
+                }
+                append("[i] Bootloader accepted download; sending image data...\n");
+                std::array<std::uint8_t, 64 * 1024> buffer{};
+                std::uint64_t offset = 0;
+                while (offset < length) {
+                    if (Clock::now() >= totalDeadline) {
+                        return beforeFlashFailure("Sending image data", fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout));
                     }
-                    readCount += static_cast<std::size_t>(result);
+                    const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), length - offset));
+                    std::size_t readCount = 0;
+                    while (readCount < count) {
+                        const auto result = pread(source.get(), buffer.data() + readCount, count - readCount,
+                            static_cast<off_t>(offset + readCount));
+                        if (result < 0 && errno == EINTR) { continue; }
+                        if (result <= 0) {
+                            return beforeFlashFailure("Reading image data", fail(AdbServiceOperationError::SourceIo));
+                        }
+                        readCount += static_cast<std::size_t>(result);
+                    }
+                    std::size_t actual = 0;
+                    transport_.setDeadline(std::min(totalDeadline, Clock::now() + timeouts.dataIdle));
+                    const auto io = transport_.write(buffer.data(), count, &actual);
+                    if (actual > count) { return fail(AdbServiceOperationError::ProtocolFailure); }
+                    sent += actual;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        snapshot_.transferBytes += actual;
+                    }
+                    if (io != AdbIoStatus::Ok || actual != count) {
+                        return beforeFlashFailure("Sending image data", fail(AdbServiceOperationError::StreamFailure, io));
+                    }
+                    offset += count;
                 }
-                std::size_t actual = 0;
-                transport_.setDeadline(std::min(totalDeadline, Clock::now() + timeouts.dataIdle));
-                const auto io = transport_.write(buffer.data(), count, &actual);
-                if (actual > count) { return fail(AdbServiceOperationError::ProtocolFailure); }
-                sent += actual;
+                value.clear();
+                remoteFailure = false;
+                append("[i] Sent "); append(std::to_string(sent)); append("/"); append(std::to_string(length));
+                append(" bytes; waiting for download OKAY...\n");
+                if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, timeouts.dataIdle)) {
+                    return beforeFlashFailure("Waiting for download OKAY", remoteFailure);
+                }
+                append("[*] Sending image to bootloader RAM... OKAY\n");
+                if (!sourceUnchanged()) {
+                    append("Image changed during transfer; the partition was not flashed.\n", true);
+                    return fail(AdbServiceOperationError::SourceIo);
+                }
                 {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    snapshot_.transferBytes += actual;
-                }
-                if (io != AdbIoStatus::Ok || actual != count) {
-                    return beforeFlashFailure("Sending image data", fail(AdbServiceOperationError::StreamFailure, io));
-                }
-                offset += count;
-            }
-            value.clear();
-            remoteFailure = false;
-            append("[i] Sent "); append(std::to_string(sent)); append("/"); append(std::to_string(length));
-            append(" bytes; waiting for download OKAY...\n");
-            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, timeouts.dataIdle)) {
-                return beforeFlashFailure("Waiting for download OKAY", remoteFailure);
-            }
-            append("[*] Sending image to bootloader RAM... OKAY\n");
-            if (!sourceUnchanged()) {
-                append("Image changed during transfer; the partition was not flashed.\n", true);
-                return fail(AdbServiceOperationError::SourceIo);
-            }
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                flashDecisionMade_ = false;
-                flashConfirmed_ = false;
-                snapshot_.fastbootFlashCommitReady = true;
-                ++snapshot_.fastbootFlashCommitSequence;
-                changed_.notify_all();
-                const bool decided = changed_.wait_for(lock, std::chrono::seconds(30), [this] {
-                    return flashDecisionMade_ || stopping_;
-                });
-                snapshot_.fastbootFlashCommitReady = false;
-                if (stopping_) { return false; }
-                if (!decided || !flashConfirmed_) {
-                    snapshot_.error = AdbServiceOperationError::ProviderIo;
-                    lock.unlock();
-                    append("Image provider validation failed before the partition write. The partition was not flashed.\n", true);
-                    return true;
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    flashDecisionMade_ = false;
+                    flashConfirmed_ = false;
+                    snapshot_.fastbootFlashCommitReady = true;
+                    ++snapshot_.fastbootFlashCommitSequence;
+                    changed_.notify_all();
+                    const bool decided = changed_.wait_for(lock, std::chrono::seconds(30), [this] {
+                        return flashDecisionMade_ || stopping_;
+                    });
+                    snapshot_.fastbootFlashCommitReady = false;
+                    if (stopping_) { return false; }
+                    if (!decided || !flashConfirmed_) {
+                        snapshot_.error = AdbServiceOperationError::ProviderIo;
+                        lock.unlock();
+                        append("Image provider validation failed before the partition write. The partition was not flashed.\n", true);
+                        return true;
+                    }
                 }
             }
             // Do not start a partition write with less than its full response window remaining.
             if (Clock::now() + std::chrono::seconds(10) + timeouts.flashIdle > totalDeadline) {
-                return invalid("Not enough total timeout remains for the flash response. No flash command was sent for the current partition.");
+                return invalid(erasing ? "Not enough total timeout remains for the erase response. No erase command was sent for the current partition."
+                                       : "Not enough total timeout remains for the flash response. No flash command was sent for the current partition.");
             }
-            append("[*] Flashing "); append(target.name); append("...\n");
-            const std::string flashCommand = "flash:" + target.name;
+            append(erasing ? "[*] Erasing " : "[*] Flashing "); append(target.name); append("...\n");
+            const std::string partitionCommand = (erasing ? "erase:" : "flash:") + target.name;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::MayHaveBeenSent;
             }
-            if (!writeExact(flashCommand, totalDeadline)) { return false; }
+            if (!writeExact(partitionCommand, totalDeadline)) { return false; }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::Sent;
@@ -838,7 +869,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::OkayReceived;
             }
-            append("[*] Flashing "); append(target.name); append("... OKAY\n");
+            append(erasing ? "[*] Erasing " : "[*] Flashing "); append(target.name); append("... OKAY\n");
         }
         return true;
     } catch (...) { return fail(AdbServiceOperationError::AllocationFailure); }

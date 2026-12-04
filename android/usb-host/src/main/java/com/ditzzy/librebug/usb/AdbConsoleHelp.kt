@@ -87,15 +87,19 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot [-s SERIAL] reboot-bootloader
       fastboot [-s SERIAL] download @file
       fastboot [-s SERIAL] [--slot current|all] flash PARTITION @file
+      fastboot [-s SERIAL] [--slot current|all] erase PARTITION
 
-    Transfer options (before download/flash, seconds, apply to this command):
-      --data-timeout SECONDS    Data I/O/response wait; default 120, range 1..3600.
-      --flash-timeout SECONDS   Flash response wait; default 900, range 1..7200.
-      --total-timeout SECONDS   Total transfer time; default 7200, range 1..86400.
-    Total must be at least both timeout values. --flash-timeout is flash-only.
+    Operation options (before download/flash/erase, seconds, apply to this command):
+      --data-timeout SECONDS    Download/flash data I/O wait; default 120, range 1..3600.
+      --flash-timeout SECONDS   Flash/erase response wait; default 900, range 1..7200.
+      --total-timeout SECONDS   Total operation time; default 7200, range 1..86400.
+    Total must be at least both timeout values. Erase rejects --data-timeout.
+    --flash-timeout applies to flash/erase; download rejects it.
     Each completed data block renews the next I/O wait. INFO/TEXT renews the
-    response wait. For flash, the total starts after confirmation and covers all slots.
-    The flash plan records the timeouts; they cannot change during that operation.
+    response wait. For flash/erase, the total starts after confirmation and covers all slots.
+    The partition plan records the timeouts; they cannot change during that operation.
+    Each partition command requires its full response window plus command time
+    to fit within the remaining total; otherwise it stops before that command.
 
     Select and connect the Fastboot interface using Devices first.
     Without -s, commands use that explicitly selected session.
@@ -119,6 +123,16 @@ internal val FASTBOOT_CONSOLE_HELP = """
     not supported by this raw path. A timeout or disconnect during writing may
     leave the partition changed; inspect the target before retrying.
 
+    Erase resolves slots and asks for confirmation before removing partition
+    contents. It needs no attachment and does not format a filesystem or delete
+    a logical partition. Logical targets require fastbootd. Older bootloaders
+    without is-logical are supported for known boot partitions, userdata, cache,
+    metadata, and super. Unknown classification is refused. Erasing super clears
+    its contents; it does not rebuild dynamic partition metadata like wipe-super.
+    Format, -w, and wipe-super are not available yet. Flashing super is separate.
+    Only final OKAY confirms each erase. If a later slot fails, earlier erased
+    slots remain changed. Erase is not retried or rolled back automatically.
+
     Examples:
       fastboot getvar product
       fastboot getvar current-slot
@@ -126,5 +140,8 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot -s SERIAL123 reboot bootloader
       fastboot -s SERIAL123 download @file
       fastboot --slot all flash boot @file
+      fastboot erase userdata
+      fastboot --slot all erase boot
+      fastboot --flash-timeout 1800 --total-timeout 14400 erase userdata
       fastboot --data-timeout 300 --flash-timeout 1800 --total-timeout 14400 flash vendor_boot @file
 """.trimIndent() + "\n"

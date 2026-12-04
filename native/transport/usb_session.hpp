@@ -82,6 +82,8 @@ public:
     int startFastbootDownload(int borrowedFd, FastbootTransferTimeouts timeouts = {}) noexcept;
     int startFastbootFlash(int borrowedFd, std::string partition, FastbootSlotPolicy slotPolicy,
                            FastbootTransferTimeouts timeouts = {}) noexcept;
+    int startFastbootErase(std::string partition, FastbootSlotPolicy slotPolicy,
+                          FastbootTransferTimeouts timeouts = {}) noexcept;
     int confirmFastbootFlash(bool approve) noexcept;
     int startAdbShell(std::string command) noexcept;
     int writeAdbShellInput(std::vector<std::uint8_t> data) noexcept;
@@ -125,6 +127,8 @@ public:
     int startFastbootFlash(std::int64_t id, std::int64_t generation, int borrowedFd,
                            std::string partition, FastbootSlotPolicy slotPolicy,
                            FastbootTransferTimeouts timeouts = {}) noexcept;
+    int startFastbootErase(std::int64_t id, std::int64_t generation, std::string partition,
+                          FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts = {}) noexcept;
     int confirmFastbootFlash(std::int64_t id, std::int64_t generation, bool approve) noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
     int writeAdbShellInput(std::int64_t id, std::int64_t generation, std::vector<std::uint8_t> data) noexcept;

@@ -242,7 +242,7 @@ class MainActivity : ComponentActivity() {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
                 if (!controller.runLocalAdbCommand(input)) message = getString(R.string.console_not_ready)
             }
-            is ConsoleInput.FastbootGetvar, is ConsoleInput.FastbootReboot -> {
+            is ConsoleInput.FastbootGetvar, is ConsoleInput.FastbootReboot, is ConsoleInput.FastbootErase -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
                 if (!controller.runFastbootCommand(input)) message = getString(R.string.console_not_ready)
             }

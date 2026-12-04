@@ -218,6 +218,8 @@ class UsbSessionService : Service() {
         } else when (val parsed = input?.let(::parseConsoleInput)) {
             is ConsoleInput.Execute -> parseAdbConsoleInput(parsed.input)
             is ConsoleInput.FastbootGetvar -> AdbConsoleCommand.FastbootGetvar(parsed.variable)
+            is ConsoleInput.FastbootErase -> AdbConsoleCommand.FastbootErase(parsed.partition,
+                parsed.slotPolicy, parsed.timeouts)
             is ConsoleInput.FastbootReboot -> when (parsed.target) {
                 null -> AdbConsoleCommand.FastbootReboot(FastbootRebootTarget.SYSTEM)
                 "bootloader" -> AdbConsoleCommand.FastbootReboot(FastbootRebootTarget.BOOTLOADER)
@@ -230,14 +232,15 @@ class UsbSessionService : Service() {
         if (destroyed || operationId <= 0 || command == null || token != openingToken || closing ||
             current == null || current.generation != token || !controller.isCurrent(token) ||
             (if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot ||
-                command is AdbConsoleCommand.FastbootDownload || command is AdbConsoleCommand.FastbootFlash)
+                command is AdbConsoleCommand.FastbootDownload || command is AdbConsoleCommand.FastbootFlash ||
+                command is AdbConsoleCommand.FastbootErase)
                 controller.state.value.selected?.spec?.protocol != UsbProtocol.FASTBOOT
              else controller.state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
                 controller.state.value.adbHandshakePhase != AdbHandshakePhase.READY)) {
             if (operationId > 0) {
                 controller.adbOperationFailed(token, operationId, getString(if (command is AdbConsoleCommand.FastbootGetvar ||
                     command is AdbConsoleCommand.FastbootReboot || command is AdbConsoleCommand.FastbootDownload ||
-                    command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_not_ready
+                    command is AdbConsoleCommand.FastbootFlash || command is AdbConsoleCommand.FastbootErase) R.string.usb_fastboot_not_ready
                     else R.string.usb_adb_shell_not_ready))
             }
             return
@@ -273,14 +276,14 @@ class UsbSessionService : Service() {
         val operation = controller.state.value.adbOperation
         if (operationId <= 0 || operationId != activeOperationId || current.generation != token ||
             !controller.isCurrent(token) || operation?.operationId != operationId ||
-            operation.kind != AdbOperationKind.FASTBOOT_FLASH || !operation.fastbootFlashAwaitingConfirmation ||
+            operation.kind !in listOf(AdbOperationKind.FASTBOOT_FLASH, AdbOperationKind.FASTBOOT_ERASE) || !operation.fastbootFlashAwaitingConfirmation ||
             nativeStartedOperationId != operationId) return
         try {
             val result = NativeUsbSession.confirmFastbootFlash(current.id, current.generation,
                 intent.getBooleanExtra(EXTRA_FLASH_APPROVE, false))
-            if (result != 0) Log.w(TAG, "Fastboot flash confirmation was rejected code=$result")
+            if (result != 0) Log.w(TAG, "Fastboot partition confirmation was rejected code=$result")
         } catch (error: RuntimeException) {
-            Log.e(TAG, "Could not submit Fastboot flash confirmation", error)
+            Log.e(TAG, "Could not submit Fastboot partition confirmation", error)
         } catch (_: LinkageError) { }
     }
 
@@ -348,6 +351,8 @@ class UsbSessionService : Service() {
                         current.id, current.generation, command.target)
                     is AdbConsoleCommand.FastbootDownload -> NativeUsbSession.startFastbootDownload(
                         current.id, current.generation, checkNotNull(prepared).fd, command.timeouts)
+                    is AdbConsoleCommand.FastbootErase -> NativeUsbSession.startFastbootErase(
+                        current.id, current.generation, command.partition, command.slotPolicy, command.timeouts)
                     is AdbConsoleCommand.FastbootFlash -> NativeUsbSession.startFastbootFlash(
                         current.id, current.generation, checkNotNull(prepared).fd, command.partition,
                         command.slotPolicy, command.timeouts)
@@ -373,6 +378,7 @@ class UsbSessionService : Service() {
             } else postOperationFailure(current.generation, operationId,
                     getString(if (command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_download_start_failed
                         else if (command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_flash_start_failed
+                        else if (command is AdbConsoleCommand.FastbootErase) R.string.usb_fastboot_erase_start_failed
                         else if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot) R.string.usb_fastboot_start_failed
                     else R.string.usb_adb_shell_start_failed, -1))
             return
@@ -380,6 +386,7 @@ class UsbSessionService : Service() {
             postOperationFailure(current.generation, operationId,
                     getString(if (command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_download_start_failed
                         else if (command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_flash_start_failed
+                        else if (command is AdbConsoleCommand.FastbootErase) R.string.usb_fastboot_erase_start_failed
                         else if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot) R.string.usb_fastboot_start_failed
                     else R.string.usb_adb_shell_start_failed, -1))
             return
@@ -392,6 +399,7 @@ class UsbSessionService : Service() {
                     getString(R.string.usb_adb_interactive_unsupported)
                 else getString(if (command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_download_start_failed
                     else if (command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_flash_start_failed
+                    else if (command is AdbConsoleCommand.FastbootErase) R.string.usb_fastboot_erase_start_failed
                     else if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot) R.string.usb_fastboot_start_failed
                     else R.string.usb_adb_shell_start_failed, start))
             return
@@ -531,7 +539,8 @@ class UsbSessionService : Service() {
                      publishedSnapshot.status == NativeUsbSession.OPERATION_FAILED &&
                         publishedSnapshot.error != NativeUsbSession.OPERATION_REMOTE_FAILURE &&
                         publishedSnapshot.error != NativeUsbSession.OPERATION_INVALID_ARGUMENT)
-                val fastbootFlashTerminal = publishedSnapshot.kind == AdbOperationKind.FASTBOOT_FLASH &&
+                val fastbootFlashTerminal = publishedSnapshot.kind in
+                    listOf(AdbOperationKind.FASTBOOT_FLASH, AdbOperationKind.FASTBOOT_ERASE) &&
                     (publishedSnapshot.status == NativeUsbSession.OPERATION_CANCELLED &&
                         publishedSnapshot.error != NativeUsbSession.OPERATION_INVALID_ARGUMENT ||
                      publishedSnapshot.status == NativeUsbSession.OPERATION_FAILED &&
@@ -581,6 +590,7 @@ class UsbSessionService : Service() {
             getString(R.string.usb_fastboot_reboot_uncertain), -1, -1)
         is AdbConsoleCommand.FastbootDownload -> getString(R.string.usb_fastboot_download_failed, -1, -1, 0)
         is AdbConsoleCommand.FastbootFlash -> getString(R.string.usb_fastboot_flash_failed, -1, -1, 0)
+        is AdbConsoleCommand.FastbootErase -> getString(R.string.usb_fastboot_erase_uncertain)
         is AdbConsoleCommand.FastbootGetvar -> getString(R.string.usb_fastboot_status_failed)
         else -> getString(R.string.usb_adb_shell_status_failed)
     }

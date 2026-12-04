@@ -407,6 +407,13 @@ void checkFastbootBulkTransportAndSessionGuards(int borrowed) {
     CHECK(registry.startFastbootGetvar(id, 2, "product") == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootGetvar(id + 1, 1, "product") == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootDownload(id, 2, borrowed) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootErase(id, 2, "userdata", librebug::FastbootSlotPolicy::Current) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootErase(id + 1, 1, "userdata", librebug::FastbootSlotPolicy::Current) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.confirmFastbootFlash(id, 2, true) == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootErase(id, 1, "bad/name", librebug::FastbootSlotPolicy::Current) == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startFastbootErase(id, 1, "userdata", static_cast<librebug::FastbootSlotPolicy>(99)) == LIBUSB_ERROR_INVALID_PARAM);
+    CHECK(registry.startFastbootErase(id, 1, "userdata", librebug::FastbootSlotPolicy::Current,
+        {std::chrono::seconds(0), std::chrono::minutes(15), std::chrono::hours(2)}) == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startFastbootGetvar(id, 1, "bad name") == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startFastbootReboot(id, 2, librebug::FastbootRebootTarget::System) == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootReboot(id, 1, static_cast<librebug::FastbootRebootTarget>(99)) == LIBUSB_ERROR_INVALID_PARAM);
@@ -426,6 +433,7 @@ void checkSessionHandshakeWorkerLifecycle(int borrowed) {
     const auto id = registry.open(borrowed, spec, 1);
     CHECK(id > 0);
     CHECK(registry.startFastbootGetvar(id, 1, "product") == LIBUSB_ERROR_NOT_SUPPORTED);
+    CHECK(registry.startFastbootErase(id, 1, "userdata", librebug::FastbootSlotPolicy::Current) == LIBUSB_ERROR_NOT_SUPPORTED);
     CHECK(registry.startAdbHandshake(id, 1, nullptr) == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_SUCCESS);
     CHECK(registry.startAdbHandshake(id, 1, std::make_unique<TestIdentity>()) == LIBUSB_ERROR_BUSY);

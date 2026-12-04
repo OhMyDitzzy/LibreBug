@@ -132,7 +132,7 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
                 if (shell != null) ShellComposer(shell, controller, ready, compact) else CommandComposer(input, onInput, attachment, preparing, message, ready && !active,
                     onAttach, onRemoveAttachment, onRun, onDrop,
                     active, state.adbOperation?.let { it.phase == AdbOperationPhase.CANCELLING ||
-                        it.kind == AdbOperationKind.FASTBOOT_FLASH && it.fastbootCommandDelivery in listOf(
+                        it.kind in listOf(AdbOperationKind.FASTBOOT_FLASH, AdbOperationKind.FASTBOOT_ERASE) && it.fastbootCommandDelivery in listOf(
                             com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
                             com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT) } == true, compact,
                     onCancel = { controller.cancelAdbOperation() },
@@ -227,28 +227,32 @@ private fun ConsoleHistory(history: List<AdbConsoleOperation>, controller: UsbHo
 private fun OperationOutput(operation: AdbConsoleOperation, controller: UsbHostController, targetName: String) {
     val fastbootDownload = operation.kind == AdbOperationKind.FASTBOOT_DOWNLOAD
     val fastbootFlash = operation.kind == AdbOperationKind.FASTBOOT_FLASH
+    val fastbootErase = operation.kind == AdbOperationKind.FASTBOOT_ERASE
+    val partitionWrite = fastbootFlash || fastbootErase
     val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL || fastbootDownload || fastbootFlash
     val push = operation.kind == AdbOperationKind.SYNC_PUSH
     val name = operation.transferName ?: "file"
-    val rebootUnconfirmed = operation.kind == AdbOperationKind.FASTBOOT_REBOOT &&
-        operation.phase == AdbOperationPhase.FAILED &&
+    val resultUnconfirmed = (operation.kind == AdbOperationKind.FASTBOOT_REBOOT &&
+        operation.phase == AdbOperationPhase.FAILED || fastbootErase &&
+        operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED)) &&
         operation.fastbootCommandDelivery in listOf(
             com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
             com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT) && operation.message != null
-    val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED) && !rebootUnconfirmed
+    val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED) && !resultUnconfirmed
     val terminal = operation.phase == AdbOperationPhase.COMPLETE
     val status = when (operation.phase) {
-        AdbOperationPhase.FAILED -> if (rebootUnconfirmed) "UNCONFIRMED" else "FAILED"
-        AdbOperationPhase.CANCELLED -> "CANCELLED"
+        AdbOperationPhase.FAILED -> if (resultUnconfirmed) "UNCONFIRMED" else "FAILED"
+        AdbOperationPhase.CANCELLED -> if (resultUnconfirmed) "UNCONFIRMED" else "CANCELLED"
         AdbOperationPhase.CANCELLING -> stringResource(R.string.console_cancelling)
         AdbOperationPhase.COMPLETE -> if (operation.isLocal) stringResource(R.string.console_done)
-        else if (transfer || operation.kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT) || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
+        else if (transfer || fastbootErase || operation.kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT) || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
             "OKAY" else operation.message.orEmpty()
-        AdbOperationPhase.RUNNING -> if (fastbootFlash && operation.fastbootFlashAwaitingConfirmation) "Awaiting confirmation"
-        else if (fastbootFlash && operation.fastbootCommandDelivery in listOf(
+        AdbOperationPhase.RUNNING -> if (partitionWrite && operation.fastbootFlashAwaitingConfirmation) "Awaiting confirmation"
+        else if (partitionWrite && operation.fastbootCommandDelivery in listOf(
                 com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
-                com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT)) "Writing target…"
-        else if (fastbootFlash && operation.transferBytes == 0L) "Checking target…"
+                com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT))
+            if (fastbootErase) "Erasing target…" else "Writing target…"
+        else if (partitionWrite && operation.transferBytes == 0L) "Checking target…"
         else if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
             stringResource(R.string.console_finalizing)
         else if (transfer) stringResource(R.string.console_bytes_progress, operation.transferBytes,
@@ -274,35 +278,45 @@ private fun OperationOutput(operation: AdbConsoleOperation, controller: UsbHostC
                     when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
                         else -> MaterialTheme.colorScheme.onSurface })
             }
+            if (fastbootErase) {
+                ConsoleText(stringResource(R.string.console_start_fastboot_erase, operation.remotePath.orEmpty()),
+                    MaterialTheme.colorScheme.onSurfaceVariant)
+                ConsoleText(stringResource(R.string.console_fastboot_erasing, operation.remotePath.orEmpty(), status),
+                    when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.onSurface })
+            }
             if (operation.stdout.isNotEmpty()) ConsoleText(operation.stdout, MaterialTheme.colorScheme.onSurface)
             if (operation.stderr.isNotEmpty()) ConsoleText("[stderr] ${operation.stderr}", MaterialTheme.colorScheme.error)
-            if (!transfer) ConsoleText("${if (failed) "[!]" else if (rebootUnconfirmed) "[?]" else "[i]"} $status",
+            if (!transfer && !fastbootErase) ConsoleText("${if (failed) "[!]" else if (resultUnconfirmed) "[?]" else "[i]"} $status",
                 when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
                     else -> MaterialTheme.colorScheme.onSurfaceVariant })
-            operation.message?.takeIf { failed || rebootUnconfirmed }?.let { ConsoleText(it,
+            operation.message?.takeIf { failed || resultUnconfirmed }?.let { ConsoleText(it,
                 if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
             if (operation.outputTruncated) ConsoleText(stringResource(if (operation.interactiveShell)
                 R.string.console_shell_output_tail else UsbR.string.usb_adb_shell_output_truncated),
                 MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if (fastbootFlash && operation.phase == AdbOperationPhase.RUNNING &&
+    if (partitionWrite && operation.phase == AdbOperationPhase.RUNNING &&
         operation.fastbootFlashAwaitingConfirmation) {
         var submitted by remember(operation.operationId) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = {
             if (!submitted) submitted = controller.confirmFastbootFlash(operation.operationId, false)
-        }, title = { Text(stringResource(R.string.console_fastboot_flash_confirm_title)) },
+        }, title = { Text(stringResource(if (fastbootErase) R.string.console_fastboot_erase_confirm_title
+            else R.string.console_fastboot_flash_confirm_title)) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.console_fastboot_flash_confirm_target, targetName, name))
+                    if (fastbootErase) Text(stringResource(R.string.console_fastboot_erase_confirm_target, targetName))
+                    else Text(stringResource(R.string.console_fastboot_flash_confirm_target, targetName, name))
                     Text(operation.stdout, style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace)
                 }
             }, confirmButton = {
                 TextButton(enabled = !submitted, onClick = {
                     submitted = controller.confirmFastbootFlash(operation.operationId, true)
-                }) { Text(stringResource(R.string.console_fastboot_flash_confirm_button)) }
+                }) { Text(stringResource(if (fastbootErase) R.string.console_fastboot_erase_confirm_button
+                    else R.string.console_fastboot_flash_confirm_button)) }
             }, dismissButton = {
                 TextButton(enabled = !submitted, onClick = {
                     submitted = controller.confirmFastbootFlash(operation.operationId, false)

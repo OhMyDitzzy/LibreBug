@@ -278,6 +278,22 @@ jint startFastbootFlash(JNIEnv* env, jobject, jlong id, jlong generation, jint f
     } catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
+jint startFastbootErase(JNIEnv* env, jobject, jlong id, jlong generation,
+    jstring partition, jint slotPolicy, jint dataSeconds, jint flashSeconds, jint totalSeconds) noexcept {
+    const librebug::FastbootTransferTimeouts timeouts{std::chrono::seconds(dataSeconds),
+        std::chrono::seconds(flashSeconds), std::chrono::seconds(totalSeconds)};
+    if (partition == nullptr || !timeouts.valid() || slotPolicy < 0 ||
+        slotPolicy > static_cast<jint>(librebug::FastbootSlotPolicy::All)) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try {
+        std::string name;
+        if (!utf16ToUtf8(env, partition, &name) || !librebug::validFastbootPartition(name)) {
+            return LIBUSB_ERROR_INVALID_PARAM;
+        }
+        return librebug::usbSessions().startFastbootErase(id, generation, std::move(name),
+            static_cast<librebug::FastbootSlotPolicy>(slotPolicy), timeouts);
+    } catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
 jint confirmFastbootFlash(JNIEnv*, jobject, jlong id, jlong generation, jboolean approve) noexcept {
     try { return librebug::usbSessions().confirmFastbootFlash(id, generation, approve == JNI_TRUE); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
@@ -303,19 +319,19 @@ jbyteArray adbOperationSnapshot(JNIEnv* env, jobject, jlong id, jlong generation
         putLittleEndian32(encoded.data() + 12, static_cast<std::uint32_t>(snapshot.streamError));
         putLittleEndian32(encoded.data() + 16, static_cast<std::uint32_t>(snapshot.decoderError));
         putLittleEndian32(encoded.data() + 20, snapshot.shellV2 ? 1U : 0U);
-        putLittleEndian32(encoded.data() + 24, snapshot.kind == librebug::AdbOperationKind::FastbootFlash
+        const bool partitionWrite = snapshot.kind == librebug::AdbOperationKind::FastbootFlash ||
+            snapshot.kind == librebug::AdbOperationKind::FastbootErase;
+        putLittleEndian32(encoded.data() + 24, partitionWrite
             ? snapshot.fastbootFlashCommitSequence : snapshot.exitCodeKnown ? 1U : 0U);
-        putLittleEndian32(encoded.data() + 28, snapshot.kind == librebug::AdbOperationKind::FastbootFlash
-            ? 0U : snapshot.exitCode);
+        putLittleEndian32(encoded.data() + 28, partitionWrite ? 0U : snapshot.exitCode);
         putLittleEndian32(encoded.data() + 32, snapshot.outputTruncated ? 1U : 0U);
         putLittleEndian32(encoded.data() + 36, static_cast<std::uint32_t>(snapshot.stdoutBytes.size()));
         putLittleEndian32(encoded.data() + 40, static_cast<std::uint32_t>(snapshot.stderrBytes.size()));
         putLittleEndian32(encoded.data() + 44, static_cast<std::uint32_t>(snapshot.kind));
-        if (snapshot.kind == librebug::AdbOperationKind::FastbootReboot ||
-            snapshot.kind == librebug::AdbOperationKind::FastbootFlash) {
+        if (snapshot.kind == librebug::AdbOperationKind::FastbootReboot || partitionWrite) {
             putLittleEndian32(encoded.data() + 48, static_cast<std::uint32_t>(snapshot.fastbootRebootTarget));
             putLittleEndian32(encoded.data() + 52, static_cast<std::uint32_t>(snapshot.fastbootCommandDelivery));
-            putLittleEndian32(encoded.data() + 56, snapshot.kind == librebug::AdbOperationKind::FastbootFlash
+            putLittleEndian32(encoded.data() + 56, partitionWrite
                 ? snapshot.fastbootFlashCommitReady ? 2U : snapshot.fastbootFlashAwaitingConfirmation ? 1U : 0U
                 : 0U);
         } else {
@@ -439,6 +455,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeStartFastbootReboot", "(JJI)I", reinterpret_cast<void*>(startFastbootReboot)},
         {"nativeStartFastbootDownload", "(JJIIII)I", reinterpret_cast<void*>(startFastbootDownload)},
         {"nativeStartFastbootFlash", "(JJILjava/lang/String;IIII)I", reinterpret_cast<void*>(startFastbootFlash)},
+        {"nativeStartFastbootErase", "(JJLjava/lang/String;IIII)I", reinterpret_cast<void*>(startFastbootErase)},
         {"nativeConfirmFastbootFlash", "(JJZ)I", reinterpret_cast<void*>(confirmFastbootFlash)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
         {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},

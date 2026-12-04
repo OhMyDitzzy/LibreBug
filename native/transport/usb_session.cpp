@@ -274,6 +274,22 @@ int UsbSession::startFastbootFlash(int borrowedFd, std::string partition,
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
+int UsbSession::startFastbootErase(std::string partition, FastbootSlotPolicy slotPolicy,
+                                   FastbootTransferTimeouts timeouts) noexcept {
+    if (!validFastbootPartition(partition) || !timeouts.valid() ||
+        (slotPolicy != FastbootSlotPolicy::Current && slotPolicy != FastbootSlotPolicy::All)) {
+        return LIBUSB_ERROR_INVALID_PARAM;
+    }
+    if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    try {
+        if (fastbootOperation_ == nullptr) {
+            fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
+        }
+        return fastbootOperation_->submitErase(std::move(partition), slotPolicy, timeouts)
+            ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
+}
+
 int UsbSession::confirmFastbootFlash(bool approve) noexcept {
     return fastbootOperation_ != nullptr && fastbootOperation_->confirmFlash(approve)
         ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
@@ -480,6 +496,14 @@ int UsbSessionRegistry::startFastbootFlash(std::int64_t id, std::int64_t generat
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
     return session_->startFastbootFlash(borrowedFd, std::move(partition), slotPolicy, timeouts);
+}
+
+int UsbSessionRegistry::startFastbootErase(std::int64_t id, std::int64_t generation,
+    std::string partition, FastbootSlotPolicy slotPolicy, FastbootTransferTimeouts timeouts) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startFastbootErase(std::move(partition), slotPolicy, timeouts);
 }
 
 int UsbSessionRegistry::confirmFastbootFlash(std::int64_t id, std::int64_t generation,

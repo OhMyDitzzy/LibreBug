@@ -35,6 +35,9 @@ sealed interface ConsoleInput {
     data class FastbootFlash(val partition: String, val slotPolicy: FastbootSlotPolicy,
                              override val targetSerial: String? = null,
                              val timeouts: FastbootTimeouts = FastbootTimeouts()) : ConsoleInput
+    data class FastbootErase(val partition: String, val slotPolicy: FastbootSlotPolicy,
+                             override val targetSerial: String? = null,
+                             val timeouts: FastbootTimeouts = FastbootTimeouts()) : ConsoleInput
     data object Help : ConsoleInput
     data object Version : ConsoleInput
     data class Devices(val longFormat: Boolean = false) : ConsoleInput
@@ -68,8 +71,9 @@ fun parseConsoleInput(input: String): ConsoleInput? {
         command = consoleWord(input, selector.end) ?: return null
     }
     if (host.value == "fastboot") {
-        if (timeoutOptions.isNotEmpty() && command.value !in setOf("download", "flash")) return null
+        if (timeoutOptions.isNotEmpty() && command.value !in setOf("download", "flash", "erase")) return null
         if (command.value == "download" && "--flash-timeout" in timeoutOptions) return null
+        if (command.value == "erase" && "--data-timeout" in timeoutOptions) return null
         val defaults = FastbootTimeouts()
         val timeouts = defaults.copy(
             dataSeconds = timeoutOptions["--data-timeout"] ?: defaults.dataSeconds,
@@ -90,6 +94,10 @@ fun parseConsoleInput(input: String): ConsoleInput? {
             slotOption == null && command.value == "reboot" && args == listOf("fastboot") -> ConsoleInput.FastbootReboot("fastboot", serial)
             slotOption == null && command.value == "reboot-bootloader" && args.isEmpty() -> ConsoleInput.FastbootReboot("bootloader", serial)
             slotOption == null && command.value == "download" && args == listOf("@file") -> ConsoleInput.FastbootDownload(serial, timeouts)
+            command.value == "erase" && args.size == 1 && validFastbootPartition(args[0]) &&
+                !(slotOption == "all" && hasFastbootSlotSuffix(args[0])) ->
+                ConsoleInput.FastbootErase(args[0], if (slotOption == "all") FastbootSlotPolicy.ALL
+                    else FastbootSlotPolicy.CURRENT, serial, timeouts)
             command.value == "flash" && args.size == 2 && validFastbootPartition(args[0]) && args[1] == "@file" &&
                 !(slotOption == "all" && hasFastbootSlotSuffix(args[0])) ->
                 ConsoleInput.FastbootFlash(args[0], if (slotOption == "all") FastbootSlotPolicy.ALL

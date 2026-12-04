@@ -82,6 +82,11 @@ internal object NativeBridge {
         nativeStartFastbootFlash(id, generation, fd, partition, slotPolicy,
             timeouts.dataSeconds, timeouts.flashSeconds, timeouts.totalSeconds)
 
+    fun startFastbootErase(id: Long, generation: Long, partition: String, slotPolicy: Int,
+                           timeouts: FastbootTimeouts = FastbootTimeouts()): Int =
+        nativeStartFastbootErase(id, generation, partition, slotPolicy,
+            timeouts.dataSeconds, timeouts.flashSeconds, timeouts.totalSeconds)
+
     fun confirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int =
         nativeConfirmFastbootFlash(id, generation, approve)
 
@@ -110,6 +115,8 @@ internal object NativeBridge {
                                                     dataSeconds: Int, flashSeconds: Int, totalSeconds: Int): Int
     private external fun nativeStartFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int,
                                                  dataSeconds: Int, flashSeconds: Int, totalSeconds: Int): Int
+    private external fun nativeStartFastbootErase(id: Long, generation: Long, partition: String, slotPolicy: Int,
+                                                dataSeconds: Int, flashSeconds: Int, totalSeconds: Int): Int
     private external fun nativeConfirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int
     private external fun nativeCancelAdbOperation(id: Long, generation: Long): Int
     private external fun nativeAdbOperationSnapshot(id: Long, generation: Long): ByteArray?

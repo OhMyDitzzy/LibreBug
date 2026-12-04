@@ -115,6 +115,19 @@ class NativeBridgeTest {
         } finally { pipe.forEach { it.close() } }
     }
 
+    @Test fun fastbootEraseValidatesInputsBeforeLookingUpTheSession() {
+        for (partition in listOf("", "bad/partition", "boot;reboot", "x".repeat(58))) {
+            assertEquals(-2, NativeBridge.startFastbootErase(Long.MAX_VALUE, 1, partition,
+                FastbootSlotPolicy.CURRENT.ordinal))
+        }
+        for (policy in listOf(-1, FastbootSlotPolicy.values().size)) {
+            assertEquals(-2, NativeBridge.startFastbootErase(Long.MAX_VALUE, 1, "userdata", policy))
+        }
+        assertEquals(-5, NativeUsbSession.startFastbootErase(Long.MAX_VALUE, 1, "userdata", FastbootSlotPolicy.CURRENT))
+        assertEquals(-5, NativeUsbSession.startFastbootErase(Long.MAX_VALUE, 1, "boot", FastbootSlotPolicy.ALL,
+            FastbootTimeouts(flashSeconds = 1800, totalSeconds = 14400)))
+    }
+
     @Test fun fastbootTimeoutValidationRunsAtTheJniBoundary() {
         val pipe = ParcelFileDescriptor.createPipe()
         try {
@@ -128,6 +141,8 @@ class NativeBridgeTest {
             )) {
                 assertFalse(invalid.isValid())
                 assertEquals(-2, NativeBridge.startFastbootDownload(Long.MAX_VALUE, 1, pipe[0].fd, invalid))
+                assertEquals(-2, NativeBridge.startFastbootErase(Long.MAX_VALUE, 1, "userdata",
+                    FastbootSlotPolicy.CURRENT.ordinal, invalid))
                 assertEquals(-2, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, pipe[0].fd, "boot",
                     FastbootSlotPolicy.CURRENT.ordinal, invalid))
             }
