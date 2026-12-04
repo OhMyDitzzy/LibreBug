@@ -209,7 +209,8 @@ class MainActivity : ComponentActivity() {
                     attachment = ConsoleAttachment(uri.toString(), displayName, generation, permission != null,
                         name.takeIf { it.length <= 4095 } ?: "")
                     val fastbootReady = controller.state.value.selected?.spec?.protocol == UsbProtocol.FASTBOOT
-                    if (fastbootReady && parseConsoleInput(input) !is ConsoleInput.FastbootDownload) {
+                    if (fastbootReady && parseConsoleInput(input) !is ConsoleInput.FastbootDownload &&
+                        parseConsoleInput(input) !is ConsoleInput.FastbootFlash) {
                         input = "fastboot download @file"
                     } else if (!fastbootReady && parseConsoleInput(input) !is ConsoleInput.Push &&
                         !input.trimStart().startsWith("adb push ")) {
@@ -249,6 +250,13 @@ class MainActivity : ComponentActivity() {
                 val file = attachment
                 if (file == null) { chooseAttachment(); return }
                 if (controller.runFastbootDownload(input, Uri.parse(file.uri), file.generation, file.fileName)) {
+                    removeAttachment()
+                } else message = getString(R.string.console_not_ready)
+            }
+            is ConsoleInput.FastbootFlash -> {
+                val file = attachment
+                if (file == null) { chooseAttachment(); return }
+                if (controller.runFastbootFlash(input, Uri.parse(file.uri), file.generation, file.fileName)) {
                     removeAttachment()
                 } else message = getString(R.string.console_not_ready)
             }

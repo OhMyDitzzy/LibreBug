@@ -24,11 +24,14 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace librebug {
 
 enum class FastbootStatus { Okay, Fail, Info, Text, Data };
 enum class FastbootRebootTarget { System, Bootloader, Fastbootd };
+enum class FastbootSlotPolicy { Current, All };
+enum class FastbootSlotSupport { Unknown, No, Yes };
 struct FastbootResponse {
     FastbootStatus status = FastbootStatus::Fail;
     std::string_view payload;
@@ -41,5 +44,9 @@ bool parseFastbootResponse(const std::uint8_t* bytes, std::size_t size,
 bool validFastbootVariable(std::string_view variable) noexcept;
 bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) noexcept;
 bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) noexcept;
+bool validFastbootPartition(std::string_view partition) noexcept;
+bool resolveFastbootPartitionTargets(std::string_view partition, FastbootSlotPolicy policy,
+                                    FastbootSlotSupport support, std::string_view currentSlot,
+                                    std::vector<std::string>* targets) noexcept;
 
 }

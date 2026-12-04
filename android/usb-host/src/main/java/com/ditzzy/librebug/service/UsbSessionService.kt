@@ -133,7 +133,8 @@ class UsbSessionService : Service() {
                 lease?.takeIf { nativeStartedOperationId == activeOperationId && activeOperationId > 0 }?.let {
                     val snapshot = NativeUsbSession.adbOperationSnapshot(it.id, it.generation)
                     activeOperationId to if (snapshot.kind in listOf(AdbOperationKind.SYNC_PUSH,
-                        AdbOperationKind.SYNC_PULL, AdbOperationKind.FASTBOOT_DOWNLOAD)) {
+                        AdbOperationKind.SYNC_PULL, AdbOperationKind.FASTBOOT_DOWNLOAD,
+                        AdbOperationKind.FASTBOOT_FLASH)) {
                         finalizedTransferSnapshot?.takeIf { result -> result.first == activeOperationId }?.second
                             ?: snapshot.copy(status = NativeUsbSession.OPERATION_RUNNING)
                     } else snapshot
@@ -154,6 +155,10 @@ class UsbSessionService : Service() {
                 }
                 ACTION_CANCEL_ADB_OPERATION -> {
                     cancelOperation(intent, token)
+                    return START_NOT_STICKY
+                }
+                ACTION_CONFIRM_FASTBOOT_FLASH -> {
+                    confirmFastbootFlash(intent, token)
                     return START_NOT_STICKY
                 }
             }
@@ -198,6 +203,13 @@ class UsbSessionService : Service() {
                     if (request != null && name != null && name.isNotBlank() && name.length <= 256)
                         AdbConsoleCommand.FastbootDownload(uri, consoleDisplayName(name)) else null
                 }
+                kind == AdbOperationKind.FASTBOOT_FLASH && path == null -> {
+                    val request = input?.let(::parseConsoleInput) as? ConsoleInput.FastbootFlash
+                    val name = intent.getStringExtra(EXTRA_TRANSFER_NAME)
+                    if (request != null && name != null && name.isNotBlank() && name.length <= 256)
+                        AdbConsoleCommand.FastbootFlash(uri, consoleDisplayName(name), request.partition,
+                            request.slotPolicy) else null
+                }
                 path != null && validAdbTransferPath(path) &&
                     kind in listOf(AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL) ->
                     AdbConsoleCommand.Transfer(kind!!, uri, path)
@@ -218,13 +230,14 @@ class UsbSessionService : Service() {
         if (destroyed || operationId <= 0 || command == null || token != openingToken || closing ||
             current == null || current.generation != token || !controller.isCurrent(token) ||
             (if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot ||
-                command is AdbConsoleCommand.FastbootDownload)
+                command is AdbConsoleCommand.FastbootDownload || command is AdbConsoleCommand.FastbootFlash)
                 controller.state.value.selected?.spec?.protocol != UsbProtocol.FASTBOOT
              else controller.state.value.selected?.spec?.protocol != UsbProtocol.ADB ||
                 controller.state.value.adbHandshakePhase != AdbHandshakePhase.READY)) {
             if (operationId > 0) {
                 controller.adbOperationFailed(token, operationId, getString(if (command is AdbConsoleCommand.FastbootGetvar ||
-                    command is AdbConsoleCommand.FastbootReboot || command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_not_ready
+                    command is AdbConsoleCommand.FastbootReboot || command is AdbConsoleCommand.FastbootDownload ||
+                    command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_not_ready
                     else R.string.usb_adb_shell_not_ready))
             }
             return
@@ -252,6 +265,23 @@ class UsbSessionService : Service() {
                 catch (_: LinkageError) { }
             }
         }
+    }
+
+    private fun confirmFastbootFlash(intent: Intent, token: Long) {
+        val operationId = intent.getLongExtra(EXTRA_OPERATION_ID, -1)
+        val current = lease ?: return
+        val operation = controller.state.value.adbOperation
+        if (operationId <= 0 || operationId != activeOperationId || current.generation != token ||
+            !controller.isCurrent(token) || operation?.operationId != operationId ||
+            operation.kind != AdbOperationKind.FASTBOOT_FLASH || !operation.fastbootFlashAwaitingConfirmation ||
+            nativeStartedOperationId != operationId) return
+        try {
+            val result = NativeUsbSession.confirmFastbootFlash(current.id, current.generation,
+                intent.getBooleanExtra(EXTRA_FLASH_APPROVE, false))
+            if (result != 0) Log.w(TAG, "Fastboot flash confirmation was rejected code=$result")
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "Could not submit Fastboot flash confirmation", error)
+        } catch (_: LinkageError) { }
     }
 
     private fun shellLease(token: Long, operationId: Long): Lease? {
@@ -286,14 +316,18 @@ class UsbSessionService : Service() {
         if (destroyed || closing || !controller.isCurrent(current.generation)) return
         var prepared: ParcelFileDescriptor? = null
         val start = try {
-            if (command is AdbConsoleCommand.Transfer || command is AdbConsoleCommand.FastbootDownload) {
+        if (command is AdbConsoleCommand.Transfer || command is AdbConsoleCommand.FastbootDownload ||
+            command is AdbConsoleCommand.FastbootFlash) {
                 val signal = CancellationSignal()
                 providerOpenCancellation = signal
                 try {
                     if (cancelledOperationId == operationId || destroyed || closing ||
                         !controller.isCurrent(current.generation)) signal.cancel()
-                    val uri = if (command is AdbConsoleCommand.Transfer) command.uri
-                        else (command as AdbConsoleCommand.FastbootDownload).uri
+                    val uri = when (command) {
+                        is AdbConsoleCommand.Transfer -> command.uri
+                        is AdbConsoleCommand.FastbootDownload -> command.uri
+                        else -> (command as AdbConsoleCommand.FastbootFlash).uri
+                    }
                     val mode = if (command !is AdbConsoleCommand.Transfer || command.transferKind == AdbOperationKind.SYNC_PUSH) "r" else "wt"
                     prepared = contentResolver.openFileDescriptor(uri, mode, signal)
                     checkNotNull(prepared) { "Provider did not open the document" }
@@ -314,6 +348,9 @@ class UsbSessionService : Service() {
                         current.id, current.generation, command.target)
                     is AdbConsoleCommand.FastbootDownload -> NativeUsbSession.startFastbootDownload(
                         current.id, current.generation, checkNotNull(prepared).fd)
+                    is AdbConsoleCommand.FastbootFlash -> NativeUsbSession.startFastbootFlash(
+                        current.id, current.generation, checkNotNull(prepared).fd, command.partition,
+                        command.slotPolicy)
                     is AdbConsoleCommand.Shell -> NativeUsbSession.startAdbShell(current.id, current.generation, command.command)
                     is AdbConsoleCommand.Reboot -> NativeUsbSession.startAdbReboot(current.id, current.generation, command.target)
                     is AdbConsoleCommand.Transfer -> NativeUsbSession.startAdbSync(current.id, current.generation,
@@ -335,12 +372,14 @@ class UsbSessionService : Service() {
                 postOperationUpdate { controller.adbOperationCancelledBeforeStart(current.generation, operationId) }
             } else postOperationFailure(current.generation, operationId,
                     getString(if (command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_download_start_failed
+                        else if (command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_flash_start_failed
                         else if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot) R.string.usb_fastboot_start_failed
                     else R.string.usb_adb_shell_start_failed, -1))
             return
         } catch (_: LinkageError) {
             postOperationFailure(current.generation, operationId,
                     getString(if (command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_download_start_failed
+                        else if (command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_flash_start_failed
                         else if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot) R.string.usb_fastboot_start_failed
                     else R.string.usb_adb_shell_start_failed, -1))
             return
@@ -352,6 +391,7 @@ class UsbSessionService : Service() {
                 if (start == -12 && command is AdbConsoleCommand.Shell && command.command.isEmpty())
                     getString(R.string.usb_adb_interactive_unsupported)
                 else getString(if (command is AdbConsoleCommand.FastbootDownload) R.string.usb_fastboot_download_start_failed
+                    else if (command is AdbConsoleCommand.FastbootFlash) R.string.usb_fastboot_flash_start_failed
                     else if (command is AdbConsoleCommand.FastbootGetvar || command is AdbConsoleCommand.FastbootReboot) R.string.usb_fastboot_start_failed
                     else R.string.usb_adb_shell_start_failed, start))
             return
@@ -369,6 +409,11 @@ class UsbSessionService : Service() {
         var lastDelivery = -1
         var lastObservation = -1
         var lastFastbootDelivery = -1
+        var lastFastbootFlashConfirmation = false
+        var lastFastbootFlashCommitReady = false
+        var lastFastbootFlashCommitSequence = 0
+        var lastPublishedFastbootFlashCommitSequence = 0
+        var providerFailedBeforeFlash = false
         var lastTransferBytes = -1L
         val interactive = command is AdbConsoleCommand.Shell && command.command.isEmpty()
         var lastStdout = byteArrayOf()
@@ -391,21 +436,53 @@ class UsbSessionService : Service() {
             }
 
             var publishedSnapshot = snapshot
+            if (snapshot.kind == AdbOperationKind.FASTBOOT_FLASH && snapshot.fastbootFlashCommitReady &&
+                snapshot.fastbootFlashCommitSequence != lastFastbootFlashCommitSequence) {
+                lastFastbootFlashCommitSequence = snapshot.fastbootFlashCommitSequence
+                val providerOkay = try {
+                    checkNotNull(transferProviderLease).checkError()
+                    true
+                } catch (_: Exception) {
+                    providerFailedBeforeFlash = true
+                    false
+                }
+                try {
+                    val result = NativeUsbSession.confirmFastbootFlash(current.id, current.generation, providerOkay)
+                    if (result != 0) Log.w(TAG, "Fastboot flash provider gate was rejected code=$result")
+                } catch (error: RuntimeException) {
+                    Log.e(TAG, "Could not submit Fastboot flash provider result", error)
+                    providerFailedBeforeFlash = true
+                } catch (_: LinkageError) {
+                    providerFailedBeforeFlash = true
+                }
+            }
             if (snapshot.status in listOf(NativeUsbSession.OPERATION_COMPLETE,
                     NativeUsbSession.OPERATION_FAILED, NativeUsbSession.OPERATION_CANCELLED)) {
                 val provider = transferProviderLease
                 transferProviderLease = null
                 if (provider != null) {
-                    try { provider.checkError() }
-                    catch (_: Exception) { publishedSnapshot = snapshot.copy(status = NativeUsbSession.OPERATION_FAILED, error = PROVIDER_ERROR) }
-                    finally {
-                        try { provider.close() }
-                        catch (_: Exception) { publishedSnapshot = publishedSnapshot.copy(status = NativeUsbSession.OPERATION_FAILED, error = PROVIDER_ERROR) }
+                    if (snapshot.kind != AdbOperationKind.FASTBOOT_FLASH) {
+                        try { provider.checkError() }
+                        catch (_: Exception) {
+                            publishedSnapshot = snapshot.copy(status = NativeUsbSession.OPERATION_FAILED, error = PROVIDER_ERROR)
+                        }
                     }
+                    // Flash checks the provider at each commit gate before writing a partition.
+                    try { provider.close() }
+                    catch (_: Exception) {
+                        if (snapshot.kind != AdbOperationKind.FASTBOOT_FLASH) {
+                            publishedSnapshot = publishedSnapshot.copy(status = NativeUsbSession.OPERATION_FAILED,
+                                error = PROVIDER_ERROR)
+                        }
+                    }
+                }
+                if (providerFailedBeforeFlash) {
+                    publishedSnapshot = publishedSnapshot.copy(status = NativeUsbSession.OPERATION_FAILED,
+                        error = PROVIDER_ERROR)
                 }
             }
             if (snapshot.kind in listOf(AdbOperationKind.SYNC_PUSH, AdbOperationKind.SYNC_PULL,
-                    AdbOperationKind.FASTBOOT_DOWNLOAD) &&
+                    AdbOperationKind.FASTBOOT_DOWNLOAD, AdbOperationKind.FASTBOOT_FLASH) &&
                 publishedSnapshot.status in listOf(NativeUsbSession.OPERATION_COMPLETE,
                     NativeUsbSession.OPERATION_FAILED, NativeUsbSession.OPERATION_CANCELLED)) {
                 finalizedTransferSnapshot = operationId to publishedSnapshot
@@ -414,6 +491,9 @@ class UsbSessionService : Service() {
                 publishedSnapshot.stderr.size != lastStderrSize || publishedSnapshot.outputTruncated != lastTruncated ||
                 publishedSnapshot.rebootDelivery.ordinal != lastDelivery || publishedSnapshot.rebootObservation.ordinal != lastObservation ||
                 publishedSnapshot.fastbootCommandDelivery?.ordinal != lastFastbootDelivery ||
+                publishedSnapshot.fastbootFlashAwaitingConfirmation != lastFastbootFlashConfirmation ||
+                publishedSnapshot.fastbootFlashCommitReady != lastFastbootFlashCommitReady ||
+                publishedSnapshot.fastbootFlashCommitSequence != lastPublishedFastbootFlashCommitSequence ||
                 publishedSnapshot.transferBytes != lastTransferBytes || interactive &&
                     (!publishedSnapshot.stdout.contentEquals(lastStdout) || !publishedSnapshot.stderr.contentEquals(lastStderr) ||
                         publishedSnapshot.exitCodeKnown != lastExitKnown)) {
@@ -425,6 +505,9 @@ class UsbSessionService : Service() {
                 lastDelivery = publishedSnapshot.rebootDelivery.ordinal
                 lastObservation = publishedSnapshot.rebootObservation.ordinal
                 lastFastbootDelivery = publishedSnapshot.fastbootCommandDelivery?.ordinal ?: -1
+                lastFastbootFlashConfirmation = publishedSnapshot.fastbootFlashAwaitingConfirmation
+                lastFastbootFlashCommitReady = publishedSnapshot.fastbootFlashCommitReady
+                lastPublishedFastbootFlashCommitSequence = publishedSnapshot.fastbootFlashCommitSequence
                 lastTransferBytes = publishedSnapshot.transferBytes
                 if (interactive) {
                     lastStdout = publishedSnapshot.stdout
@@ -448,7 +531,14 @@ class UsbSessionService : Service() {
                      publishedSnapshot.status == NativeUsbSession.OPERATION_FAILED &&
                         publishedSnapshot.error != NativeUsbSession.OPERATION_REMOTE_FAILURE &&
                         publishedSnapshot.error != NativeUsbSession.OPERATION_INVALID_ARGUMENT)
-                if (fastbootRebootTerminal || fastbootGetvarTerminal || fastbootDownloadTerminal) {
+                val fastbootFlashTerminal = publishedSnapshot.kind == AdbOperationKind.FASTBOOT_FLASH &&
+                    (publishedSnapshot.status == NativeUsbSession.OPERATION_CANCELLED &&
+                        publishedSnapshot.error != NativeUsbSession.OPERATION_INVALID_ARGUMENT ||
+                     publishedSnapshot.status == NativeUsbSession.OPERATION_FAILED &&
+                        publishedSnapshot.error != NativeUsbSession.OPERATION_REMOTE_FAILURE &&
+                        publishedSnapshot.error != NativeUsbSession.OPERATION_INVALID_ARGUMENT &&
+                        publishedSnapshot.error != NativeUsbSession.OPERATION_PROVIDER_IO)
+                if (fastbootRebootTerminal || fastbootGetvarTerminal || fastbootDownloadTerminal || fastbootFlashTerminal) {
                     // The Fastboot command ended or lost certainty; require a fresh session before continuing.
                     postOperationUpdate {
                         if (!destroyed && lease === current && controller.isCurrent(current.generation)) {
@@ -489,6 +579,7 @@ class UsbSessionService : Service() {
         is AdbConsoleCommand.FastbootReboot -> getString(R.string.usb_fastboot_reboot_failed,
             getString(R.string.usb_fastboot_reboot_uncertain), -1, -1)
         is AdbConsoleCommand.FastbootDownload -> getString(R.string.usb_fastboot_download_failed, -1, -1, 0)
+        is AdbConsoleCommand.FastbootFlash -> getString(R.string.usb_fastboot_flash_failed, -1, -1, 0)
         is AdbConsoleCommand.FastbootGetvar -> getString(R.string.usb_fastboot_status_failed)
         else -> getString(R.string.usb_adb_shell_status_failed)
     }
@@ -680,8 +771,10 @@ class UsbSessionService : Service() {
         const val EXTRA_TRANSFER_KIND = "com.ditzzy.librebug.TRANSFER_KIND"
         const val EXTRA_TRANSFER_NAME = "com.ditzzy.librebug.TRANSFER_NAME"
         const val EXTRA_REMOTE_PATH = "com.ditzzy.librebug.REMOTE_PATH"
+        const val EXTRA_FLASH_APPROVE = "com.ditzzy.librebug.FLASH_APPROVE"
         const val ACTION_RUN_ADB_OPERATION = "com.ditzzy.librebug.action.RUN_ADB_OPERATION"
         const val ACTION_CANCEL_ADB_OPERATION = "com.ditzzy.librebug.action.CANCEL_ADB_OPERATION"
+        const val ACTION_CONFIRM_FASTBOOT_FLASH = "com.ditzzy.librebug.action.CONFIRM_FASTBOOT_FLASH"
         private const val PROVIDER_ERROR = 12
         private const val TAG = "LibreBugUsb"
         private const val CHANNEL = "usb_connection"

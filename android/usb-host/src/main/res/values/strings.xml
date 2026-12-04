@@ -61,6 +61,14 @@
     <string name="usb_fastboot_download_cancelled">Fastboot download cancelled after %1$d bytes. The bootloader buffer may be incomplete.</string>
     <string name="usb_fastboot_download_failed">Fastboot download failed (error %1$d, transport %2$d) after %3$d bytes. Reconnect before another download.</string>
     <string name="usb_fastboot_download_too_large">Image size %1$d exceeds the target limit; no image bytes were sent.</string>
+    <string name="usb_fastboot_flash_start_failed">Could not start the Fastboot flash (code %1$d). Select a non-empty image and a connected Fastboot target.</string>
+    <string name="usb_fastboot_flash_cancelled_before_write">Flash cancelled before the flash command. %1$d image bytes were transferred; the partition was not written.</string>
+    <string name="usb_fastboot_flash_cancelled_uncertain">Flash stopped after %1$d image bytes. The target may have changed; inspect it before retrying.</string>
+    <string name="usb_fastboot_flash_cancelled_acknowledged">The target acknowledged the flash before cancellation. Verify the device before continuing.</string>
+    <string name="usb_fastboot_flash_failed">Fastboot flash failed (error %1$d, transport %2$d) after %3$d image bytes. The target may have changed; do not retry until you inspect it.</string>
+    <string name="usb_fastboot_flash_timeout">Fastboot flash timed out. The target may still have changed; reconnect and inspect it before retrying.</string>
+    <string name="usb_fastboot_flash_detached">USB disconnected during flash. The target may have changed; reconnect and inspect it before retrying.</string>
+    <string name="usb_fastboot_flash_provider_failed">The selected image provider reported an error before writing. The partition was not flashed.</string>
     <string name="usb_host_unavailable">This device does not support USB host mode.</string>
     <string name="usb_no_devices">No ADB or Fastboot interface found. Connect a device with a USB OTG cable. For ADB, enable USB debugging on the target device.</string>
     <string name="usb_connect">Connect</string>

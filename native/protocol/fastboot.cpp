@@ -21,6 +21,7 @@
 #include "protocol/fastboot.hpp"
 
 #include <limits>
+#include <utility>
 
 namespace librebug {
 
@@ -72,6 +73,47 @@ bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) no
         }
     } catch (...) { return false; }
     return false;
+}
+
+bool validFastbootPartition(std::string_view partition) noexcept {
+    if (partition.empty() || partition.size() > 57 || partition.front() == '-' ||
+        partition.front() == '_' || partition.back() == '_') { return false; }
+    for (const unsigned char c : partition) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) { return false; }
+    }
+    return true;
+}
+
+bool resolveFastbootPartitionTargets(std::string_view partition, FastbootSlotPolicy policy,
+                                    FastbootSlotSupport support, std::string_view currentSlot,
+                                    std::vector<std::string>* targets) noexcept {
+    if (targets == nullptr || !validFastbootPartition(partition) ||
+        (policy != FastbootSlotPolicy::Current && policy != FastbootSlotPolicy::All)) { return false; }
+    try {
+        std::vector<std::string> resolved;
+        const bool explicitSlot = partition.size() >= 2 && partition[partition.size() - 2] == '_' &&
+            (partition.back() == 'a' || partition.back() == 'b');
+        if (explicitSlot) {
+            if (policy == FastbootSlotPolicy::All) { return false; }
+            resolved.emplace_back(partition);
+        } else {
+            if (support == FastbootSlotSupport::Unknown) { return false; }
+            if (policy == FastbootSlotPolicy::All) {
+                if (support != FastbootSlotSupport::Yes) { return false; }
+                resolved.emplace_back(std::string(partition) + "_a");
+                resolved.emplace_back(std::string(partition) + "_b");
+            } else if (support == FastbootSlotSupport::Yes) {
+                if (currentSlot != "a" && currentSlot != "b") { return false; }
+                resolved.emplace_back(std::string(partition) + "_" + std::string(currentSlot));
+            } else {
+                if (policy != FastbootSlotPolicy::Current) { return false; }
+                resolved.emplace_back(partition);
+            }
+        }
+        *targets = std::move(resolved);
+        return true;
+    } catch (...) { return false; }
 }
 
 bool parseFastbootResponse(const std::uint8_t* bytes, std::size_t size,

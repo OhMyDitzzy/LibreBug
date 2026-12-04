@@ -20,6 +20,8 @@
 
 package com.ditzzy.librebug.usb
 
+import com.ditzzy.librebug.nativebridge.FastbootSlotPolicy
+
 sealed interface ConsoleInput {
     val targetSerial: String? get() = null
     val isLocal: Boolean get() = this is Help || this is Version || this is Devices || this is FastbootDevices || this is FastbootHelp
@@ -28,6 +30,8 @@ sealed interface ConsoleInput {
     data class FastbootGetvar(val variable: String, override val targetSerial: String? = null) : ConsoleInput
     data class FastbootReboot(val target: String?, override val targetSerial: String? = null) : ConsoleInput
     data class FastbootDownload(override val targetSerial: String? = null) : ConsoleInput
+    data class FastbootFlash(val partition: String, val slotPolicy: FastbootSlotPolicy,
+                             override val targetSerial: String? = null) : ConsoleInput
     data object Help : ConsoleInput
     data object Version : ConsoleInput
     data class Devices(val longFormat: Boolean = false) : ConsoleInput
@@ -43,28 +47,40 @@ fun parseConsoleInput(input: String): ConsoleInput? {
     val host = consoleWord(input, 0)?.takeIf { it.value == "adb" || it.value == "fastboot" } ?: return null
     var command = consoleWord(input, host.end) ?: return null
     var serial: String? = null
-    if (command.value == "-s") {
-        val selector = consoleWord(input, command.end)?.takeIf { validAdbSerial(it.value) } ?: return null
-        serial = selector.value
+    var slotOption: String? = null
+    while (command.value == "-s" || command.value == "--slot") {
+        val selector = consoleWord(input, command.end) ?: return null
+        if (command.value == "-s") {
+            if (serial != null || !validAdbSerial(selector.value)) return null
+            serial = selector.value
+        } else {
+            if (slotOption != null || selector.value !in setOf("current", "all")) return null
+            slotOption = selector.value
+        }
         command = consoleWord(input, selector.end) ?: return null
     }
     if (host.value == "fastboot") {
         val args = consoleArguments(input.substring(command.end)) ?: return null
         return when {
-            serial == null && args.isEmpty() && command.value in setOf("help", "--help") -> ConsoleInput.FastbootHelp
-            serial == null && args.isEmpty() && command.value in setOf("version", "--version") -> ConsoleInput.Version
-            serial == null && command.value == "devices" && args.isEmpty() -> ConsoleInput.FastbootDevices()
-            serial == null && command.value == "devices" && args == listOf("-l") -> ConsoleInput.FastbootDevices(true)
-            command.value == "getvar" && args.size == 1 && validFastbootVariable(args[0]) ->
+            serial == null && slotOption == null && args.isEmpty() && command.value in setOf("help", "--help") -> ConsoleInput.FastbootHelp
+            serial == null && slotOption == null && args.isEmpty() && command.value in setOf("version", "--version") -> ConsoleInput.Version
+            serial == null && slotOption == null && command.value == "devices" && args.isEmpty() -> ConsoleInput.FastbootDevices()
+            serial == null && slotOption == null && command.value == "devices" && args == listOf("-l") -> ConsoleInput.FastbootDevices(true)
+            slotOption == null && command.value == "getvar" && args.size == 1 && validFastbootVariable(args[0]) ->
                 ConsoleInput.FastbootGetvar(args[0], serial)
-            command.value == "reboot" && args.isEmpty() -> ConsoleInput.FastbootReboot(null, serial)
-            command.value == "reboot" && args == listOf("bootloader") -> ConsoleInput.FastbootReboot("bootloader", serial)
-            command.value == "reboot" && args == listOf("fastboot") -> ConsoleInput.FastbootReboot("fastboot", serial)
-            command.value == "reboot-bootloader" && args.isEmpty() -> ConsoleInput.FastbootReboot("bootloader", serial)
-            command.value == "download" && args == listOf("@file") -> ConsoleInput.FastbootDownload(serial)
+            slotOption == null && command.value == "reboot" && args.isEmpty() -> ConsoleInput.FastbootReboot(null, serial)
+            slotOption == null && command.value == "reboot" && args == listOf("bootloader") -> ConsoleInput.FastbootReboot("bootloader", serial)
+            slotOption == null && command.value == "reboot" && args == listOf("fastboot") -> ConsoleInput.FastbootReboot("fastboot", serial)
+            slotOption == null && command.value == "reboot-bootloader" && args.isEmpty() -> ConsoleInput.FastbootReboot("bootloader", serial)
+            slotOption == null && command.value == "download" && args == listOf("@file") -> ConsoleInput.FastbootDownload(serial)
+            command.value == "flash" && args.size == 2 && validFastbootPartition(args[0]) && args[1] == "@file" &&
+                !(slotOption == "all" && hasFastbootSlotSuffix(args[0])) ->
+                ConsoleInput.FastbootFlash(args[0], if (slotOption == "all") FastbootSlotPolicy.ALL
+                    else FastbootSlotPolicy.CURRENT, serial)
             else -> null
         }
     }
+    if (slotOption != null) return null
     if (command.value !in setOf("help", "--help", "version", "--version", "devices", "shell", "reboot", "push", "pull")) return null
     // Only host words are tokenized here. The remote shell command retains its quoting and operators.
     val remainder = input.substring(command.end).trimStart(' ', '\t')
@@ -89,6 +105,15 @@ internal fun validFastbootVariable(variable: String): Boolean =
     variable.length in 1..57 && !variable.startsWith('-') && variable.all {
         it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "-_.:"
     }
+
+internal fun validFastbootPartition(partition: String): Boolean =
+    partition.length in 1..57 && !partition.startsWith('-') && !partition.startsWith('_') &&
+        !partition.endsWith('_') && partition.all {
+            it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_-."
+        }
+
+internal fun hasFastbootSlotSuffix(partition: String): Boolean =
+    partition.length >= 2 && partition[partition.length - 2] == '_' && partition.last() in "ab"
 
 internal fun validManualSourcePath(path: String): Boolean =
     path.startsWith('/') && path.toByteArray(Charsets.UTF_8).let {
@@ -146,7 +171,7 @@ private fun consoleArguments(input: String): List<String>? {
         if (input.substring(index).all { it in " \t" }) break
         val word = consoleWord(input, index) ?: return null
         result += word.value
-        if (result.size > 4) return null
+        if (result.size > 6) return null
         index = word.end
     }
     return result

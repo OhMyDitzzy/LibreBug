@@ -60,6 +60,7 @@ bool FastbootOperation::submit(std::string variable) noexcept {
         command_ = std::move(command);
         reboot_ = false;
         downloading_ = false;
+        flashing_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootGetvar;
         snapshot_.status = AdbServiceOperationStatus::Running;
@@ -86,6 +87,7 @@ bool FastbootOperation::submitReboot(FastbootRebootTarget target) noexcept {
         rebootTarget_ = target;
         reboot_ = true;
         downloading_ = false;
+        flashing_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootReboot;
         snapshot_.fastbootRebootTarget = target;
@@ -115,6 +117,7 @@ bool FastbootOperation::submitDownload(UniqueFd source) noexcept {
         downloadLength_ = length;
         downloading_ = true;
         reboot_ = false;
+        flashing_ = false;
         snapshot_ = {};
         snapshot_.kind = AdbOperationKind::FastbootDownload;
         snapshot_.status = AdbServiceOperationStatus::Running;
@@ -131,6 +134,57 @@ bool FastbootOperation::submitDownload(UniqueFd source) noexcept {
         snapshot_.error = AdbServiceOperationError::AllocationFailure;
         return false;
     }
+}
+bool FastbootOperation::submitFlash(UniqueFd source, std::string partition,
+                                    FastbootSlotPolicy slotPolicy) noexcept {
+    static_assert(sizeof(off_t) >= 8, "Fastboot flash requires 64-bit file offsets");
+    if (timeout_.count() <= 0 || !validFastbootPartition(partition) ||
+        (slotPolicy != FastbootSlotPolicy::Current && slotPolicy != FastbootSlotPolicy::All)) { return false; }
+    std::uint64_t length = 0;
+    if (!fastbootDownloadFileLength(source.get(), &length)) { return false; }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || !usable_ || queued_ || snapshot_.status == AdbServiceOperationStatus::Running) { return false; }
+    try {
+        command_ = std::move(partition);
+        source_ = std::move(source);
+        downloadLength_ = length;
+        flashSlotPolicy_ = slotPolicy;
+        flashConfirmed_ = false;
+        flashDecisionMade_ = false;
+        flashDeclined_ = false;
+        flashing_ = true;
+        downloading_ = false;
+        reboot_ = false;
+        snapshot_ = {};
+        snapshot_.kind = AdbOperationKind::FastbootFlash;
+        snapshot_.status = AdbServiceOperationStatus::Running;
+        snapshot_.transferLength = length;
+        snapshot_.transferLengthKnown = true;
+        queued_ = true;
+        if (!thread_.joinable()) { thread_ = std::thread([this] { run(); }); }
+        changed_.notify_all();
+        return true;
+    } catch (...) {
+        queued_ = false;
+        usable_ = false;
+        snapshot_.status = AdbServiceOperationStatus::Failed;
+        snapshot_.error = AdbServiceOperationError::AllocationFailure;
+        return false;
+    }
+}
+bool FastbootOperation::confirmFlash(bool approve) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || snapshot_.kind != AdbOperationKind::FastbootFlash ||
+        snapshot_.status != AdbServiceOperationStatus::Running ||
+        (!snapshot_.fastbootFlashAwaitingConfirmation && !snapshot_.fastbootFlashCommitReady) ||
+        flashDecisionMade_) { return false; }
+    flashConfirmed_ = approve;
+    if (!approve && snapshot_.fastbootFlashAwaitingConfirmation && !snapshot_.fastbootFlashCommitReady) {
+        flashDeclined_ = true;
+    }
+    flashDecisionMade_ = true;
+    changed_.notify_all();
+    return true;
 }
 void FastbootOperation::cancel() noexcept {
     {
@@ -183,17 +237,22 @@ void FastbootOperation::run() noexcept {
         auto command = std::move(command_);
         const auto reboot = reboot_;
         const auto downloading = downloading_;
+        const auto flashing = flashing_;
+        const auto slotPolicy = flashSlotPolicy_;
         const auto length = downloadLength_;
         auto source = std::move(source_);
         downloading_ = false;
+        flashing_ = false;
         queued_ = false;
         lock.unlock();
-        const bool reusable = downloading ? executeDownload(std::move(source), length) : execute(command, reboot);
+        const bool reusable = flashing ? executeFlash(std::move(source), length, command, slotPolicy) :
+            downloading ? executeDownload(std::move(source), length) : execute(command, reboot);
         // A failed exchange may leave unread replies. Never reuse it for another command.
         if (!reusable) { transport_.cancel(); }
         lock.lock();
         usable_ = usable_ && reusable;
         snapshot_.status = stopping_ ? AdbServiceOperationStatus::Cancelled :
+            flashDeclined_ ? AdbServiceOperationStatus::Cancelled :
             snapshot_.error == AdbServiceOperationError::None ? AdbServiceOperationStatus::Complete :
                 AdbServiceOperationStatus::Failed;
     }
@@ -340,6 +399,330 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) n
         return true;
     } catch (...) { return fail(AdbServiceOperationError::AllocationFailure); }
 }
+
+bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
+                                     const std::string& partition,
+                                     FastbootSlotPolicy slotPolicy) noexcept {
+    try {
+        using Clock = std::chrono::steady_clock;
+        auto invalid = [this](std::string_view message) {
+            append(message, true);
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot_.error = AdbServiceOperationError::InvalidArgument;
+            return true;
+        };
+        auto writeExact = [this](std::string_view command, Clock::time_point deadline) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout);
+            }
+            transport_.setDeadline(std::min(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(10)));
+            std::size_t actual = 0;
+            const auto io = transport_.write(reinterpret_cast<const std::uint8_t*>(command.data()), command.size(), &actual);
+            if (io != AdbIoStatus::Ok || actual != command.size()) {
+                return fail(AdbServiceOperationError::StreamFailure, io);
+            }
+            return true;
+        };
+        auto finalResponse = [this](Clock::time_point deadline, std::string* payload,
+                                    bool* remoteFailure) {
+            std::array<std::uint8_t, 256> packet{};
+            for (std::size_t count = 0; count < 4096; ++count) {
+                const auto now = Clock::now();
+                if (now >= deadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
+                transport_.setDeadline(std::min(deadline, now + std::chrono::seconds(10)));
+                std::size_t actual = 0;
+                const auto io = transport_.read(packet.data(), packet.size(), &actual);
+                if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
+                if (Clock::now() >= deadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
+                FastbootResponse response;
+                if (!parseFastbootResponse(packet.data(), actual, &response)) {
+                    return fail(AdbServiceOperationError::ProtocolFailure);
+                }
+                if (response.status == FastbootStatus::Info) {
+                    append("(bootloader) "); append(response.payload); append("\n");
+                } else if (response.status == FastbootStatus::Text) {
+                    append(response.payload);
+                } else if (response.status == FastbootStatus::Okay) {
+                    payload->assign(response.payload);
+                    return true;
+                } else if (response.status == FastbootStatus::Fail) {
+                    append("FAIL ", true); append(response.payload, true); append("\n", true);
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    snapshot_.error = AdbServiceOperationError::RemoteFailure;
+                    *remoteFailure = true;
+                    return false;
+                } else {
+                    return fail(AdbServiceOperationError::ProtocolFailure);
+                }
+            }
+            return fail(AdbServiceOperationError::ProtocolFailure);
+        };
+        auto query = [&](std::string_view variable, std::string* value, bool* remoteFailure) {
+            std::string command = "getvar:";
+            command.append(variable);
+            const auto deadline = Clock::now() + timeout_;
+            if (!writeExact(command, deadline)) { return false; }
+            if (!finalResponse(deadline, value, remoteFailure)) { return false; }
+            append("(host) "); append(variable); append(": "); append(*value); append("\n");
+            return true;
+        };
+        auto parseYesNo = [](std::string_view value, bool* parsed) {
+            if (value == "yes" || value == "true" || value == "1") { *parsed = true; return true; }
+            if (value == "no" || value == "false" || value == "0") { *parsed = false; return true; }
+            return false;
+        };
+        struct stat before{};
+        if (source.get() < 0 || fstat(source.get(), &before) != 0 || !S_ISREG(before.st_mode) ||
+            before.st_size <= 0 || static_cast<std::uint64_t>(before.st_size) != length) {
+            return invalid("Selected image is not a stable regular file.");
+        }
+        const auto sourceUnchanged = [&]() {
+            struct stat current{};
+            return fstat(source.get(), &current) == 0 && S_ISREG(current.st_mode) &&
+                current.st_dev == before.st_dev && current.st_ino == before.st_ino &&
+                current.st_size == before.st_size && current.st_mtim.tv_sec == before.st_mtim.tv_sec &&
+                current.st_mtim.tv_nsec == before.st_mtim.tv_nsec && current.st_ctim.tv_sec == before.st_ctim.tv_sec &&
+                current.st_ctim.tv_nsec == before.st_ctim.tv_nsec;
+        };
+        std::array<std::uint8_t, 4> magic{};
+        std::size_t magicBytes = 0;
+        while (magicBytes < magic.size()) {
+            const auto result = pread(source.get(), magic.data() + magicBytes, magic.size() - magicBytes,
+                static_cast<off_t>(magicBytes));
+            if (result < 0 && errno == EINTR) { continue; }
+            if (result <= 0) { return invalid("Could not inspect the selected image."); }
+            magicBytes += static_cast<std::size_t>(result);
+        }
+        if (!sourceUnchanged()) {
+            return invalid("Could not inspect the selected image.");
+        }
+        if (magic == std::array<std::uint8_t, 4>{0x3a, 0xff, 0x26, 0xed}) {
+            return invalid("Android sparse images are not supported yet. No partition data was sent.");
+        }
+        const auto asciiLower = [](char value) {
+            return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
+        };
+        bool isSuperPartition = false;
+        for (const std::string_view reserved : {"super", "super_a", "super_b"}) {
+            if (partition.size() != reserved.size()) { continue; }
+            isSuperPartition = true;
+            for (std::size_t index = 0; index < partition.size(); ++index) {
+                if (asciiLower(partition[index]) != reserved[index]) {
+                    isSuperPartition = false;
+                    break;
+                }
+            }
+            if (isSuperPartition) { break; }
+        }
+        if (isSuperPartition) {
+            return invalid("The super partition needs a separate metadata-aware workflow. No data was sent.");
+        }
+
+        bool remoteFailure = false;
+        std::string value;
+        std::uint64_t downloadLimit = 0;
+        if (!query("max-download-size", &value, &remoteFailure)) { return remoteFailure; }
+        if (!parseFastbootMaxDownloadSize(value, &downloadLimit)) {
+            return invalid("Target returned an invalid max-download-size. No partition data was sent.");
+        }
+        if (length > downloadLimit || length > std::numeric_limits<std::uint32_t>::max()) {
+            return invalid("Image exceeds the target download limit. No partition data was sent.");
+        }
+
+        std::vector<std::string> targets;
+        const bool explicitSlot = partition.size() >= 2 && partition[partition.size() - 2] == '_' &&
+            (partition.back() == 'a' || partition.back() == 'b');
+        FastbootSlotSupport slotSupport = FastbootSlotSupport::Unknown;
+        std::string currentSlot;
+        if (!explicitSlot) {
+            value.clear();
+            if (!query("has-slot:" + partition, &value, &remoteFailure)) { return remoteFailure; }
+            bool hasSlot = false;
+            if (!parseYesNo(value, &hasSlot)) {
+                return invalid("Target returned an unknown has-slot value. No partition data was sent.");
+            }
+            slotSupport = hasSlot ? FastbootSlotSupport::Yes : FastbootSlotSupport::No;
+            if (hasSlot && slotPolicy == FastbootSlotPolicy::Current) {
+                if (!query("current-slot", &currentSlot, &remoteFailure)) { return remoteFailure; }
+                if (currentSlot != "a" && currentSlot != "b") {
+                    return invalid("Target returned an unsupported current-slot value. No partition data was sent.");
+                }
+            }
+        }
+        if (!resolveFastbootPartitionTargets(partition, slotPolicy, slotSupport, currentSlot, &targets)) {
+            return invalid("Could not resolve the requested partition slot. No partition data was sent.");
+        }
+
+        struct TargetInfo { std::string name; std::uint64_t size; bool logical; };
+        std::vector<TargetInfo> plan;
+        plan.reserve(targets.size());
+        bool hasLogical = false;
+        for (const auto& target : targets) {
+            value.clear();
+            if (!query("is-logical:" + target, &value, &remoteFailure)) { return remoteFailure; }
+            bool logical = false;
+            if (!parseYesNo(value, &logical)) {
+                return invalid("Target returned an unknown is-logical value. No partition data was sent.");
+            }
+            hasLogical = hasLogical || logical;
+            plan.push_back({target, 0, logical});
+        }
+        bool userspace = false;
+        if (hasLogical) {
+            value.clear();
+            if (!query("is-userspace", &value, &remoteFailure)) { return remoteFailure; }
+            if (!parseYesNo(value, &userspace) || !userspace) {
+                return invalid("Logical partitions must be flashed in fastbootd. Run fastboot reboot fastboot first.");
+            }
+        }
+        for (auto& target : plan) {
+            value.clear();
+            if (!query("partition-size:" + target.name, &value, &remoteFailure)) { return remoteFailure; }
+            if (!parseFastbootMaxDownloadSize(value, &target.size)) {
+                return invalid("Target did not report a valid partition size. No partition data was sent.");
+            }
+            if (length > target.size) {
+                return invalid("Image is larger than " + target.name + ". No partition data was sent.");
+            }
+        }
+        if (length > std::numeric_limits<std::uint64_t>::max() / plan.size()) {
+            return invalid("Flash plan size overflowed. No partition data was sent.");
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot_.transferLength = length * plan.size();
+            snapshot_.transferLengthKnown = true;
+        }
+        append("[i] Flash plan for "); append(partition); append(":\n");
+        for (const auto& target : plan) {
+            append("[i] "); append(target.name); append(" · ");
+            append(std::to_string(target.size)); append(" bytes · ");
+            append(target.logical ? "logical" : "physical");
+            append(target.logical ? " · fastbootd\n" : "\n");
+        }
+        append("[i] Image size: "); append(std::to_string(length)); append(" bytes\n");
+        append("[i] Android sparse and super images are not accepted by this raw flash path.\n");
+        append("[i] Confirm to write the listed partition(s).\n");
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            snapshot_.fastbootFlashAwaitingConfirmation = true;
+            changed_.notify_all();
+            const bool decided = changed_.wait_for(lock, std::chrono::minutes(10), [this] {
+                return flashDecisionMade_ || stopping_;
+            });
+            snapshot_.fastbootFlashAwaitingConfirmation = false;
+            if (!decided) {
+                snapshot_.error = AdbServiceOperationError::InvalidArgument;
+                lock.unlock();
+                append("Flash confirmation expired. No partition data was sent.\n", true);
+                return true;
+            }
+            if (stopping_) { return false; }
+            if (!flashConfirmed_) {
+                snapshot_.error = AdbServiceOperationError::InvalidArgument;
+                lock.unlock();
+                append("Flash cancelled. No partition data was sent.\n");
+                return true;
+            }
+        }
+        if (!sourceUnchanged()) {
+            return invalid("Image changed while awaiting confirmation. No partition data was sent.");
+        }
+
+        const auto totalDeadline = Clock::now() + std::chrono::minutes(30);
+        for (const auto& target : plan) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::NotStarted;
+            }
+            char downloadCommand[18]{};
+            const int commandLength = std::snprintf(downloadCommand, sizeof(downloadCommand), "download:%08x",
+                static_cast<unsigned>(length));
+            if (commandLength != 17) { return fail(AdbServiceOperationError::InvalidArgument); }
+            append("[*] Sending "); append(std::to_string(length)); append(" bytes to bootloader RAM...\n");
+            if (!writeExact(std::string_view(downloadCommand, 17), totalDeadline)) { return false; }
+            std::array<std::uint8_t, 256> packet{};
+            transport_.setDeadline(std::min(totalDeadline, Clock::now() + std::chrono::seconds(10)));
+            std::size_t actual = 0;
+            auto io = transport_.read(packet.data(), packet.size(), &actual);
+            if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
+            FastbootResponse dataResponse;
+            if (!parseFastbootResponse(packet.data(), actual, &dataResponse) || dataResponse.status != FastbootStatus::Data ||
+                dataResponse.dataLength != length) { return fail(AdbServiceOperationError::ProtocolFailure); }
+            std::array<std::uint8_t, 64 * 1024> buffer{};
+            std::uint64_t offset = 0;
+            while (offset < length) {
+                if (Clock::now() >= totalDeadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
+                const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), length - offset));
+                std::size_t readCount = 0;
+                while (readCount < count) {
+                    const auto result = pread(source.get(), buffer.data() + readCount, count - readCount,
+                        static_cast<off_t>(offset + readCount));
+                    if (result < 0 && errno == EINTR) { continue; }
+                    if (result <= 0) { return fail(AdbServiceOperationError::SourceIo); }
+                    readCount += static_cast<std::size_t>(result);
+                }
+                actual = 0;
+                transport_.setDeadline(std::min(totalDeadline, Clock::now() + std::chrono::seconds(10)));
+                io = transport_.write(buffer.data(), count, &actual);
+                if (actual > count) { return fail(AdbServiceOperationError::ProtocolFailure); }
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    snapshot_.transferBytes += actual;
+                }
+                if (io != AdbIoStatus::Ok || actual != count) { return fail(AdbServiceOperationError::StreamFailure, io); }
+                offset += count;
+            }
+            value.clear();
+            remoteFailure = false;
+            if (!finalResponse(totalDeadline, &value, &remoteFailure)) { return remoteFailure; }
+            if (!sourceUnchanged()) {
+                append("Image changed during transfer; the partition was not flashed.\n", true);
+                return fail(AdbServiceOperationError::SourceIo);
+            }
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                flashDecisionMade_ = false;
+                flashConfirmed_ = false;
+                snapshot_.fastbootFlashCommitReady = true;
+                ++snapshot_.fastbootFlashCommitSequence;
+                changed_.notify_all();
+                const bool decided = changed_.wait_for(lock, std::chrono::seconds(30), [this] {
+                    return flashDecisionMade_ || stopping_;
+                });
+                snapshot_.fastbootFlashCommitReady = false;
+                if (stopping_) { return false; }
+                if (!decided || !flashConfirmed_) {
+                    snapshot_.error = AdbServiceOperationError::ProviderIo;
+                    lock.unlock();
+                    append("Image provider validation failed before the partition write. The partition was not flashed.\n", true);
+                    return true;
+                }
+            }
+            append("[*] Flashing "); append(target.name); append("...\n");
+            const std::string flashCommand = "flash:" + target.name;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::MayHaveBeenSent;
+            }
+            if (!writeExact(flashCommand, totalDeadline)) { return false; }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::Sent;
+            }
+            value.clear();
+            remoteFailure = false;
+            if (!finalResponse(totalDeadline, &value, &remoteFailure)) { return remoteFailure; }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::OkayReceived;
+            }
+            append("[*] Flashing "); append(target.name); append("... OKAY\n");
+        }
+        return true;
+    } catch (...) { return fail(AdbServiceOperationError::AllocationFailure); }
+}
+
 bool FastbootOperation::execute(const std::string& command, bool reboot) noexcept {
     try {
         const auto deadline = std::chrono::steady_clock::now() + timeout_;

@@ -151,6 +151,22 @@ AdbServiceOperationSnapshot terminal(FastbootOperation& operation) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+
+AdbServiceOperationSnapshot waitForFlashConfirmation(FastbootOperation& operation, bool commitReady = false,
+                                                       std::uint32_t afterSequence = 0) {
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    for (;;) {
+        const auto result = operation.snapshot();
+        if (result.status == AdbServiceOperationStatus::Running &&
+            (commitReady ? result.fastbootFlashCommitReady && result.fastbootFlashCommitSequence > afterSequence
+                         : result.fastbootFlashAwaitingConfirmation)) {
+            return result;
+        }
+        CHECK(Clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 void checkParser() {
     FastbootResponse result;
     CHECK(parse(fastboot_fixture::VersionReply, &result));
@@ -187,6 +203,38 @@ void checkParser() {
         CHECK(!parseFastbootMaxDownloadSize(invalid, &limit));
     }
     CHECK(!parseFastbootMaxDownloadSize("10", nullptr));
+    for (const auto valid : {"boot", "system_a", "super", "vendor_boot_b"}) {
+        CHECK(validFastbootPartition(valid));
+    }
+    for (const auto invalid : {"", "-boot", "_boot", "boot_", "system/a", "boot;reboot", "é"}) {
+        CHECK(!validFastbootPartition(invalid));
+    }
+    std::vector<std::string> targets;
+    CHECK(resolveFastbootPartitionTargets("boot", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::Yes, "a", &targets));
+    CHECK(targets == std::vector<std::string>{"boot_a"});
+    CHECK(resolveFastbootPartitionTargets("boot", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::Yes, "b", &targets));
+    CHECK(targets == std::vector<std::string>{"boot_b"});
+    CHECK(resolveFastbootPartitionTargets("system", FastbootSlotPolicy::All,
+        FastbootSlotSupport::Yes, "", &targets));
+    CHECK(targets == (std::vector<std::string>{"system_a", "system_b"}));
+    CHECK(resolveFastbootPartitionTargets("userdata", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::No, "", &targets));
+    CHECK(targets == std::vector<std::string>{"userdata"});
+    CHECK(resolveFastbootPartitionTargets("boot_b", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::Unknown, "", &targets));
+    CHECK(targets == std::vector<std::string>{"boot_b"});
+    CHECK(!resolveFastbootPartitionTargets("boot_b", FastbootSlotPolicy::All,
+        FastbootSlotSupport::Yes, "", &targets));
+    CHECK(!resolveFastbootPartitionTargets("boot", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::Unknown, "", &targets));
+    CHECK(!resolveFastbootPartitionTargets("userdata", FastbootSlotPolicy::All,
+        FastbootSlotSupport::No, "", &targets));
+    CHECK(!resolveFastbootPartitionTargets("boot", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::Yes, "c", &targets));
+    CHECK(!resolveFastbootPartitionTargets("boot", FastbootSlotPolicy::Current,
+        FastbootSlotSupport::Yes, "a", nullptr));
 }
 void checkGetvarTranscriptReuseAndUnknown() {
     ScriptTransport transport;
@@ -498,6 +546,148 @@ void checkFastbootDownloadSourceBounds() {
     CHECK(!operation.submitDownload(std::move(oversized)));
     CHECK(transport.writes().empty());
 }
+
+void checkFastbootRawFlashPreflightAndConfirmation() {
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100",
+            "DATA00000005", "OKAY", "INFOwriting", "OKAY", "OKAYnext"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "boot", FastbootSlotPolicy::Current));
+        const auto plan = waitForFlashConfirmation(operation);
+        CHECK(plan.kind == AdbOperationKind::FastbootFlash);
+        CHECK(plan.transferLengthKnown && plan.transferLength == 5 && plan.transferBytes == 0);
+        CHECK(output(plan.stdoutBytes).find("boot_a") != std::string::npos);
+        CHECK(transport.writes().size() == 5);
+        CHECK(operation.confirmFlash(true));
+        const auto staged = waitForFlashConfirmation(operation, true);
+        CHECK(staged.transferBytes == 5 && staged.transferLength == 5);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.error == AdbServiceOperationError::None);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::OkayReceived);
+        CHECK(result.transferBytes == 5 && result.transferLength == 5);
+        const auto writes = transport.writes();
+        CHECK(writes == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:boot",
+            "getvar:current-slot", "getvar:is-logical:boot_a", "getvar:partition-size:boot_a",
+            "download:00000005", "image", "flash:boot_a"}));
+        CHECK(output(result.stdoutBytes).find("[*] Flashing boot_a... OKAY") != std::string::npos);
+        CHECK(!transport.cancelled());
+        CHECK(operation.submit("product"));
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Complete);
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYyes", "OKAYyes", "OKAYyes",
+            "OKAY0x100", "OKAY0x100", "DATA00000005", "OKAY", "OKAY",
+            "DATA00000005", "OKAY", "OKAY"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "system", FastbootSlotPolicy::All));
+        const auto plan = waitForFlashConfirmation(operation);
+        CHECK(output(plan.stdoutBytes).find("system_a") != std::string::npos);
+        CHECK(output(plan.stdoutBytes).find("system_b") != std::string::npos);
+        CHECK(operation.confirmFlash(true));
+        const auto stagedFirst = waitForFlashConfirmation(operation, true);
+        CHECK(operation.confirmFlash(true));
+        waitForFlashConfirmation(operation, true, stagedFirst.fastbootFlashCommitSequence);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Complete);
+        CHECK(result.transferLength == 10 && result.transferBytes == 10);
+        const auto writes = transport.writes();
+        CHECK(writes == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:system",
+            "getvar:is-logical:system_a", "getvar:is-logical:system_b", "getvar:is-userspace",
+            "getvar:partition-size:system_a", "getvar:partition-size:system_b",
+            "download:00000005", "image", "flash:system_a", "download:00000005", "image", "flash:system_b"}));
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYyes", "OKAYno"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "system", FastbootSlotPolicy::Current));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(output(result.stderrBytes).find("fastbootd") != std::string::npos);
+        CHECK(transport.writes() == (std::vector<std::string>{"getvar:max-download-size",
+            "getvar:has-slot:system", "getvar:current-slot", "getvar:is-logical:system_a",
+            "getvar:is-userspace"}));
+        CHECK(!transport.cancelled());
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYno", "OKAYno", "OKAY0x100"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "userdata", FastbootSlotPolicy::Current));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(false));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Cancelled &&
+            result.error == AdbServiceOperationError::InvalidArgument);
+        const auto writes = transport.writes();
+        CHECK(writes == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:userdata",
+            "getvar:is-logical:userdata", "getvar:partition-size:userdata"}));
+        CHECK(!transport.cancelled());
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYno", "OKAYno", "OKAY0x100",
+            "DATA00000005", "OKAY"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "userdata", FastbootSlotPolicy::Current));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(true));
+        waitForFlashConfirmation(operation, true);
+        CHECK(operation.confirmFlash(false));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::ProviderIo);
+        const auto writes = transport.writes();
+        CHECK(writes == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:userdata",
+            "getvar:is-logical:userdata", "getvar:partition-size:userdata", "download:00000005", "image"}));
+        CHECK(!transport.cancelled());
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        FastbootOperation operation(transport);
+        const std::string sparse("\x3a\xff\x26\xed", 4);
+        CHECK(operation.submitFlash(imageFile(sparse), "boot", FastbootSlotPolicy::Current));
+        const auto result = terminal(operation);
+        CHECK(result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(transport.writes().empty() && !transport.cancelled());
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "super", FastbootSlotPolicy::Current));
+        const auto result = terminal(operation);
+        CHECK(result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(transport.writes().empty() && !transport.cancelled());
+        operation.join();
+    }
+
+    {
+        ScriptTransport transport;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "SUPER_A", FastbootSlotPolicy::Current));
+        const auto result = terminal(operation);
+        CHECK(result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(transport.writes().empty() && !transport.cancelled());
+        operation.join();
+    }
+}
 }
 
 int main() {
@@ -509,5 +699,6 @@ int main() {
     checkRebootCommandsAndAcknowledgement();
     checkFastbootDownloadStreamsAndKeepsItsSession();
     checkFastbootDownloadSourceBounds();
+    checkFastbootRawFlashPreflightAndConfirmation();
     std::cout << "Fastboot protocol, getvar, reboot and download tests passed\n";
 }

@@ -126,11 +126,15 @@ fun LibreBugScreen(controller: UsbHostController, input: String, onInput: (Strin
                         Text(stringResource(R.string.console_clear))
                     }
                 }
-                ConsoleHistory(state.adbHistory, Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it })
+                ConsoleHistory(state.adbHistory, controller, state.selected?.label.orEmpty(),
+                    Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it })
                 Spacer(Modifier.height(12.dp))
                 if (shell != null) ShellComposer(shell, controller, ready, compact) else CommandComposer(input, onInput, attachment, preparing, message, ready && !active,
                     onAttach, onRemoveAttachment, onRun, onDrop,
-                    active, state.adbOperation?.phase == AdbOperationPhase.CANCELLING, compact,
+                    active, state.adbOperation?.let { it.phase == AdbOperationPhase.CANCELLING ||
+                        it.kind == AdbOperationKind.FASTBOOT_FLASH && it.fastbootCommandDelivery in listOf(
+                            com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
+                            com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT) } == true, compact,
                     onCancel = { controller.cancelAdbOperation() },
                     fastboot = state.selected?.spec?.protocol == UsbProtocol.FASTBOOT)
                 Spacer(Modifier.height(12.dp))
@@ -187,7 +191,8 @@ private fun SessionStrip(state: UsbUiState, onDisconnect: () -> Unit) {
 }
 
 @Composable
-private fun ConsoleHistory(history: List<AdbConsoleOperation>, modifier: Modifier) {
+private fun ConsoleHistory(history: List<AdbConsoleOperation>, controller: UsbHostController,
+                           targetName: String, modifier: Modifier) {
     val scroll = rememberLazyListState()
     var follow by remember { mutableStateOf(true) }
     var scrollingToOutput by remember { mutableStateOf(false) }
@@ -212,16 +217,17 @@ private fun ConsoleHistory(history: List<AdbConsoleOperation>, modifier: Modifie
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else LazyColumn(state = scroll, contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            items(history, key = { it.operationId }) { operation -> OperationOutput(operation) }
+            items(history, key = { it.operationId }) { operation -> OperationOutput(operation, controller, targetName) }
             item(key = "output-end") { Spacer(Modifier.height(1.dp)) }
         }
     }
 }
 
 @Composable
-private fun OperationOutput(operation: AdbConsoleOperation) {
+private fun OperationOutput(operation: AdbConsoleOperation, controller: UsbHostController, targetName: String) {
     val fastbootDownload = operation.kind == AdbOperationKind.FASTBOOT_DOWNLOAD
-    val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL || fastbootDownload
+    val fastbootFlash = operation.kind == AdbOperationKind.FASTBOOT_FLASH
+    val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL || fastbootDownload || fastbootFlash
     val push = operation.kind == AdbOperationKind.SYNC_PUSH
     val name = operation.transferName ?: "file"
     val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED)
@@ -233,7 +239,12 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
         AdbOperationPhase.COMPLETE -> if (operation.isLocal) stringResource(R.string.console_done)
         else if (transfer || operation.kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT) || operation.kind == AdbOperationKind.SHELL && operation.exitCodeKnown && operation.exitCode == 0)
             "OKAY" else operation.message.orEmpty()
-        AdbOperationPhase.RUNNING -> if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
+        AdbOperationPhase.RUNNING -> if (fastbootFlash && operation.fastbootFlashAwaitingConfirmation) "Awaiting confirmation"
+        else if (fastbootFlash && operation.fastbootCommandDelivery in listOf(
+                com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
+                com.ditzzy.librebug.nativebridge.FastbootCommandDelivery.SENT)) "Writing target…"
+        else if (fastbootFlash && operation.transferBytes == 0L) "Checking target…"
+        else if (transfer && operation.transferLengthKnown && operation.transferBytes >= operation.transferLength)
             stringResource(R.string.console_finalizing)
         else if (transfer) stringResource(R.string.console_bytes_progress, operation.transferBytes,
             if (operation.transferLengthKnown) operation.transferLength.toString() else "?")
@@ -245,11 +256,14 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
             if (transfer) {
                 ConsoleText(stringResource(when {
                     fastbootDownload -> R.string.console_start_fastboot_download
+                    fastbootFlash -> R.string.console_start_fastboot_flash
                     push -> R.string.console_start_push
                     else -> R.string.console_start_pull
                 }, name),
                     MaterialTheme.colorScheme.onSurfaceVariant)
                 ConsoleText(if (fastbootDownload) stringResource(R.string.console_fastboot_downloading, name, status)
+                    else if (fastbootFlash) stringResource(R.string.console_fastboot_flashing,
+                        name, operation.remotePath.orEmpty(), status)
                     else stringResource(if (push) R.string.console_sending else R.string.console_receiving,
                         name, operation.remotePath.orEmpty(), status),
                     when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
@@ -265,6 +279,29 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
                 R.string.console_shell_output_tail else UsbR.string.usb_adb_shell_output_truncated),
                 MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+    if (fastbootFlash && operation.phase == AdbOperationPhase.RUNNING &&
+        operation.fastbootFlashAwaitingConfirmation) {
+        var submitted by remember(operation.operationId) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = {
+            if (!submitted) submitted = controller.confirmFastbootFlash(operation.operationId, false)
+        }, title = { Text(stringResource(R.string.console_fastboot_flash_confirm_title)) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.console_fastboot_flash_confirm_target, targetName, name))
+                    Text(operation.stdout, style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace)
+                }
+            }, confirmButton = {
+                TextButton(enabled = !submitted, onClick = {
+                    submitted = controller.confirmFastbootFlash(operation.operationId, true)
+                }) { Text(stringResource(R.string.console_fastboot_flash_confirm_button)) }
+            }, dismissButton = {
+                TextButton(enabled = !submitted, onClick = {
+                    submitted = controller.confirmFastbootFlash(operation.operationId, false)
+                }) { Text(stringResource(R.string.console_fastboot_flash_cancel_button)) }
+            })
     }
 }
 
@@ -378,7 +415,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                 "Product" to "fastboot getvar product", "All variables" to "fastboot getvar all",
                 "Reboot" to "fastboot reboot",
                 "Bootloader" to "fastboot reboot bootloader", "Fastbootd" to "fastboot reboot fastboot",
-                "Download" to "fastboot download @file") else
+                "Download" to "fastboot download @file", "Flash" to "fastboot flash boot @file") else
                 listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell", "Push" to "adb push @file /sdcard/Download/file.bin",
                     "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot")
             suggestions.forEach { (label, command) ->

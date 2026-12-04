@@ -86,6 +86,7 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot [-s SERIAL] reboot [bootloader|fastboot]
       fastboot [-s SERIAL] reboot-bootloader
       fastboot [-s SERIAL] download @file
+      fastboot [-s SERIAL] [--slot current|all] flash PARTITION @file
 
     Select and connect the Fastboot interface using Devices first.
     Without -s, commands use that explicitly selected session.
@@ -101,7 +102,13 @@ internal val FASTBOOT_CONSOLE_HELP = """
     the command result is unknown; reconnect and inspect the device manually.
     Download streams one seekable image into bootloader RAM; it does not flash
     a partition. It requires the target's max-download-size and is limited to
-    less than 4 GiB. Flash and other Fastboot commands are not available yet.
+    less than 4 GiB. Flash accepts raw images below the target download and
+    partition-size limits. It resolves slotted partitions through has-slot and
+    current-slot; --slot all targets both _a and _b. Explicit _a/_b names stay
+    exact. The app shows the resolved plan for confirmation before writing.
+    Dynamic partitions require fastbootd. Android sparse images and super are
+    not supported by this raw path. A timeout or disconnect during writing may
+    leave the partition changed; inspect the target before retrying.
 
     Examples:
       fastboot getvar product
@@ -109,4 +116,5 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot -s SERIAL123 getvar is-userspace
       fastboot -s SERIAL123 reboot bootloader
       fastboot -s SERIAL123 download @file
+      fastboot --slot all flash boot @file
 """.trimIndent() + "\n"

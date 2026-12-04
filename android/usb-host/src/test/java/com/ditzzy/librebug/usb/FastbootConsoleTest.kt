@@ -23,6 +23,7 @@ package com.ditzzy.librebug.usb
 import com.ditzzy.librebug.nativebridge.AdbOperationKind
 import com.ditzzy.librebug.nativebridge.FastbootCommandDelivery
 import com.ditzzy.librebug.nativebridge.FastbootRebootTarget
+import com.ditzzy.librebug.nativebridge.FastbootSlotPolicy
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -62,6 +63,13 @@ class FastbootConsoleTest {
             parseConsoleInput("fastboot -s SERIAL reboot-bootloader"))
         assertEquals(ConsoleInput.FastbootDownload(), parseConsoleInput("fastboot download @file"))
         assertEquals(ConsoleInput.FastbootDownload("SERIAL"), parseConsoleInput("fastboot -s SERIAL download @file"))
+        assertEquals(ConsoleInput.FastbootFlash("boot", FastbootSlotPolicy.CURRENT),
+            parseConsoleInput("fastboot flash boot @file"))
+        assertEquals(ConsoleInput.FastbootFlash("system", FastbootSlotPolicy.ALL, "SERIAL"),
+            parseConsoleInput("fastboot --slot all -s SERIAL flash system @file"))
+        assertNull(parseConsoleInput("fastboot --slot all flash boot_a @file"))
+        assertEquals(ConsoleInput.FastbootFlash("boot_a", FastbootSlotPolicy.CURRENT),
+            parseConsoleInput("fastboot --slot current flash boot_a @file"))
     }
 
     @Test fun unsupportedOrMalformedCommandsCannotSendArbitraryFastbootWrites() {
@@ -71,7 +79,9 @@ class FastbootConsoleTest {
                 "fastboot -s SERIAL -s OTHER getvar product", "fastboot -sSERIAL getvar product",
                 "fastboot -s 'usb:/usb/1' getvar product", "fastboot -d getvar product", "fastboot devices --long",
                 "fastboot getvar -a", "fastboot getvar é", "fastboot getvar x\u0000", "fastboot getvar 'bad\u001b'",
-                "fastboot flash boot @file", "fastboot erase userdata",
+                "fastboot flash boot @file extra", "fastboot --slot all getvar current-slot",
+                "fastboot --slot all --slot current flash boot @file", "fastboot --slot slot-c flash boot @file",
+                "fastboot flash boot image.img", "fastboot erase userdata",
                 "fastboot reboot recovery", "fastboot reboot bootloader extra", "fastboot reboot-fastboot",
                 "fastboot download", "fastboot download image.img", "fastboot download @file extra",
                 "fastboot oem unlock", "fastboot shell id")) {
@@ -207,5 +217,33 @@ class FastbootConsoleTest {
             AdbOperationPhase.COMPLETE, transferBytes = 8192, transferLength = 8192,
             transferLengthKnown = true, transferStage = "download")
         assertEquals(AdbOperationPhase.COMPLETE, lifecycle.state.value.adbOperation!!.phase)
+    }
+
+    @Test fun fastbootFlashWaitsForResolvedPlanConfirmationAndTracksWriteDelivery() {
+        val adbLifecycle = UsbSessionLifecycle().apply { devices(listOf(adb)) }
+        val adbRequest = adbLifecycle.begin(adb)!!
+        adbLifecycle.launch(adbRequest.generation)
+        adbLifecycle.opened(adbRequest.generation)
+        assertNull(adbLifecycle.beginAdbOperation(adbRequest.generation, "fastboot flash boot @file",
+            AdbOperationKind.FASTBOOT_FLASH))
+
+        val lifecycle = UsbSessionLifecycle().apply { devices(listOf(selected)) }
+        val request = lifecycle.begin(selected)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        val id = lifecycle.beginAdbOperation(request.generation, "fastboot --slot all flash boot @file",
+            AdbOperationKind.FASTBOOT_FLASH, transferName = "boot.img", remotePath = "boot")!!
+        lifecycle.updateAdbOperation(request.generation, id, "[i] boot_a\n[i] boot_b\n", "", false,
+            false, 0, false, AdbOperationPhase.RUNNING, transferLength = 8192,
+            transferLengthKnown = true, fastbootFlashAwaitingConfirmation = true)
+        val planned = lifecycle.state.value.adbOperation!!
+        assertTrue(planned.fastbootFlashAwaitingConfirmation)
+        assertEquals("boot.img", planned.transferName)
+        assertEquals("boot", planned.remotePath)
+        lifecycle.updateAdbOperation(request.generation, id, planned.stdout, "", false, false, 0,
+            false, AdbOperationPhase.RUNNING, fastbootCommandDelivery = FastbootCommandDelivery.MAY_HAVE_BEEN_SENT)
+        assertFalse(lifecycle.state.value.adbOperation!!.fastbootFlashAwaitingConfirmation)
+        assertEquals(FastbootCommandDelivery.MAY_HAVE_BEEN_SENT,
+            lifecycle.state.value.adbOperation!!.fastbootCommandDelivery)
     }
 }

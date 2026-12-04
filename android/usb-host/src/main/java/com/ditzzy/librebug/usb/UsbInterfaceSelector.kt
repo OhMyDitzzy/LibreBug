@@ -78,6 +78,7 @@ data class AdbConsoleOperation(
     val rebootObservation: AdbRebootObservation = AdbRebootObservation.NONE,
     val fastbootRebootTarget: FastbootRebootTarget? = null,
     val fastbootCommandDelivery: FastbootCommandDelivery = FastbootCommandDelivery.NOT_STARTED,
+    val fastbootFlashAwaitingConfirmation: Boolean = false,
     val rebootFailureObserved: Boolean = false,
     val transferBytes: Long = 0,
     val transferLength: Long = 0,

@@ -25,8 +25,9 @@ import java.nio.ByteOrder
 
 enum class AdbRebootTarget(val code: Int) { NORMAL(0), BOOTLOADER(1), RECOVERY(2) }
 // Append-only console operation codes shared with native snapshots.
-enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR, FASTBOOT_REBOOT, FASTBOOT_DOWNLOAD }
+enum class AdbOperationKind { SHELL, REBOOT, SYNC_PUSH, SYNC_PULL, FASTBOOT_GETVAR, FASTBOOT_REBOOT, FASTBOOT_DOWNLOAD, FASTBOOT_FLASH }
 enum class FastbootRebootTarget { SYSTEM, BOOTLOADER, FASTBOOTD }
+enum class FastbootSlotPolicy { CURRENT, ALL }
 enum class FastbootCommandDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, OKAY_RECEIVED }
 enum class AdbRebootDelivery { NOT_STARTED, MAY_HAVE_BEEN_SENT, SENT, SERVICE_ACCEPTED }
 enum class AdbRebootObservation { NONE, PEER_CLOSED, EXPECTED_DISCONNECT }
@@ -52,6 +53,9 @@ data class NativeAdbOperationSnapshot(
     val transferLengthKnown: Boolean,
     val fastbootRebootTarget: FastbootRebootTarget? = null,
     val fastbootCommandDelivery: FastbootCommandDelivery? = null,
+    val fastbootFlashAwaitingConfirmation: Boolean = false,
+    val fastbootFlashCommitReady: Boolean = false,
+    val fastbootFlashCommitSequence: Int = 0,
 )
 
 object NativeUsbSession {
@@ -60,6 +64,7 @@ object NativeUsbSession {
     const val STREAM_TIMEOUT = 7
     const val OPERATION_REMOTE_FAILURE = 10
     const val OPERATION_INVALID_ARGUMENT = 1
+    const val OPERATION_PROVIDER_IO = 12
     const val OPERATION_IDLE = 0
     const val OPERATION_RUNNING = 1
     const val OPERATION_COMPLETE = 2
@@ -111,6 +116,13 @@ object NativeUsbSession {
     fun startFastbootDownload(id: Long, generation: Long, fd: Int): Int =
         NativeBridge.startFastbootDownload(id, generation, fd)
 
+    fun startFastbootFlash(id: Long, generation: Long, fd: Int, partition: String,
+                           slotPolicy: FastbootSlotPolicy): Int =
+        NativeBridge.startFastbootFlash(id, generation, fd, partition, slotPolicy.ordinal)
+
+    fun confirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int =
+        NativeBridge.confirmFastbootFlash(id, generation, approve)
+
     fun cancelAdbOperation(id: Long, generation: Long): Int =
         NativeBridge.cancelAdbOperation(id, generation)
 
@@ -124,7 +136,8 @@ object NativeUsbSession {
         val streamError = buffer.int
         val decoderError = buffer.int
         val shellV2 = buffer.int != 0
-        val exitCodeKnown = buffer.int != 0
+        val encodedExitCodeKnown = buffer.int
+        val exitCodeKnown = encodedExitCodeKnown != 0
         val exitCode = buffer.int
         val outputTruncated = buffer.int != 0
         val stdoutLength = buffer.int
@@ -140,11 +153,28 @@ object NativeUsbSession {
         val rebootTarget: AdbRebootTarget
         val delivery: AdbRebootDelivery
         val observation: AdbRebootObservation
+        val fastbootFlashAwaitingConfirmation: Boolean
+        val fastbootFlashCommitReady: Boolean
+        val fastbootFlashCommitSequence: Int
         if (kind == AdbOperationKind.FASTBOOT_REBOOT) {
             require(rebootTargetIndex in FastbootRebootTarget.values().indices &&
                 deliveryIndex in FastbootCommandDelivery.values().indices && observationIndex == 0)
             fastbootRebootTarget = FastbootRebootTarget.values()[rebootTargetIndex]
             fastbootCommandDelivery = FastbootCommandDelivery.values()[deliveryIndex]
+            fastbootFlashAwaitingConfirmation = false
+            fastbootFlashCommitReady = false
+            fastbootFlashCommitSequence = 0
+            rebootTarget = AdbRebootTarget.NORMAL
+            delivery = AdbRebootDelivery.NOT_STARTED
+            observation = AdbRebootObservation.NONE
+        } else if (kind == AdbOperationKind.FASTBOOT_FLASH) {
+            require(rebootTargetIndex in FastbootRebootTarget.values().indices &&
+                deliveryIndex in FastbootCommandDelivery.values().indices && observationIndex in 0..2)
+            fastbootRebootTarget = null
+            fastbootCommandDelivery = FastbootCommandDelivery.values()[deliveryIndex]
+            fastbootFlashAwaitingConfirmation = observationIndex == 1
+            fastbootFlashCommitReady = observationIndex == 2
+            fastbootFlashCommitSequence = encodedExitCodeKnown
             rebootTarget = AdbRebootTarget.NORMAL
             delivery = AdbRebootDelivery.NOT_STARTED
             observation = AdbRebootObservation.NONE
@@ -154,6 +184,9 @@ object NativeUsbSession {
                 observationIndex in AdbRebootObservation.values().indices)
             fastbootRebootTarget = null
             fastbootCommandDelivery = null
+            fastbootFlashAwaitingConfirmation = false
+            fastbootFlashCommitReady = false
+            fastbootFlashCommitSequence = 0
             rebootTarget = AdbRebootTarget.values()[rebootTargetIndex]
             delivery = AdbRebootDelivery.values()[deliveryIndex]
             observation = AdbRebootObservation.values()[observationIndex]
@@ -171,9 +204,11 @@ object NativeUsbSession {
         buffer.get(stdout)
         buffer.get(stderr)
         return NativeAdbOperationSnapshot(status, error, channelError, streamError, decoderError,
-            shellV2, exitCodeKnown, exitCode, outputTruncated, stdout, stderr, kind, rebootTarget,
+            shellV2, if (kind == AdbOperationKind.FASTBOOT_FLASH) false else exitCodeKnown,
+            if (kind == AdbOperationKind.FASTBOOT_FLASH) 0 else exitCode, outputTruncated, stdout, stderr, kind, rebootTarget,
             delivery, observation, transferBytes, transferLength, transferLengthKnown,
-            fastbootRebootTarget, fastbootCommandDelivery)
+            fastbootRebootTarget, fastbootCommandDelivery, fastbootFlashAwaitingConfirmation,
+            fastbootFlashCommitReady, fastbootFlashCommitSequence)
     }
 
     private const val OPERATION_SNAPSHOT_HEADER_SIZE = 80

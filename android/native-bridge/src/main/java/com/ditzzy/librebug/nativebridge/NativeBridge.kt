@@ -77,6 +77,12 @@ internal object NativeBridge {
     fun startFastbootDownload(id: Long, generation: Long, fd: Int): Int =
         nativeStartFastbootDownload(id, generation, fd)
 
+    fun startFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int): Int =
+        nativeStartFastbootFlash(id, generation, fd, partition, slotPolicy)
+
+    fun confirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int =
+        nativeConfirmFastbootFlash(id, generation, approve)
+
     fun cancelAdbOperation(id: Long, generation: Long): Int =
         nativeCancelAdbOperation(id, generation)
 
@@ -99,6 +105,8 @@ internal object NativeBridge {
     private external fun nativeStartFastbootGetvar(id: Long, generation: Long, variable: ByteArray): Int
     private external fun nativeStartFastbootReboot(id: Long, generation: Long, target: Int): Int
     private external fun nativeStartFastbootDownload(id: Long, generation: Long, fd: Int): Int
+    private external fun nativeStartFastbootFlash(id: Long, generation: Long, fd: Int, partition: String, slotPolicy: Int): Int
+    private external fun nativeConfirmFastbootFlash(id: Long, generation: Long, approve: Boolean): Int
     private external fun nativeCancelAdbOperation(id: Long, generation: Long): Int
     private external fun nativeAdbOperationSnapshot(id: Long, generation: Long): ByteArray?
     private external fun nativeCheckRuntime(): Int

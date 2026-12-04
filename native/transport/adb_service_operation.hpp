@@ -39,7 +39,7 @@
 namespace librebug {
 
 // Append-only console operation codes shared with Kotlin snapshots.
-enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull, FastbootGetvar, FastbootReboot, FastbootDownload };
+enum class AdbOperationKind { Shell, Reboot, SyncPush, SyncPull, FastbootGetvar, FastbootReboot, FastbootDownload, FastbootFlash };
 enum class AdbRebootDelivery { NotStarted, MayHaveBeenSent, Sent, ServiceAccepted };
 enum class AdbRebootObservation { None, PeerClosed, ExpectedDisconnect };
 enum class FastbootCommandDelivery { NotStarted, MayHaveBeenSent, Sent, OkayReceived };
@@ -61,6 +61,9 @@ struct AdbServiceOperationSnapshot {
     AdbRebootObservation rebootObservation = AdbRebootObservation::None;
     FastbootRebootTarget fastbootRebootTarget = FastbootRebootTarget::System;
     FastbootCommandDelivery fastbootCommandDelivery = FastbootCommandDelivery::NotStarted;
+    bool fastbootFlashAwaitingConfirmation = false;
+    bool fastbootFlashCommitReady = false;
+    std::uint32_t fastbootFlashCommitSequence = 0;
     bool shellV2 = false;
     bool exitCodeKnown = false;
     std::uint8_t exitCode = 0;

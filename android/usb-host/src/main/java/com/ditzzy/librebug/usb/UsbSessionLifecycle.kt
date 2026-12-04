@@ -127,7 +127,7 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                           transferName: String? = null, remotePath: String? = null,
                           interactiveShell: Boolean = false): Long? {
         val fastboot = kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT,
-            AdbOperationKind.FASTBOOT_DOWNLOAD)
+            AdbOperationKind.FASTBOOT_DOWNLOAD, AdbOperationKind.FASTBOOT_FLASH)
         val protocol = if (fastboot) UsbProtocol.FASTBOOT else UsbProtocol.ADB
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||
@@ -170,7 +170,8 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                        transferLengthKnown: Boolean = false,
                        transferStage: String? = null,
                        fastbootRebootTarget: FastbootRebootTarget? = null,
-                       fastbootCommandDelivery: FastbootCommandDelivery = FastbootCommandDelivery.NOT_STARTED) {
+                       fastbootCommandDelivery: FastbootCommandDelivery = FastbootCommandDelivery.NOT_STARTED,
+                       fastbootFlashAwaitingConfirmation: Boolean = false) {
         val operation = state.value.adbOperation ?: return
         if (!isCurrent(token) || operation.operationId != operationId) return
         if (operation.phase !in listOf(AdbOperationPhase.RUNNING, AdbOperationPhase.CANCELLING)) return
@@ -186,8 +187,10 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
                 rebootObservation else operation.rebootObservation,
             rebootFailureObserved = operation.rebootFailureObserved || rebootFailureObserved,
             fastbootRebootTarget = fastbootRebootTarget ?: operation.fastbootRebootTarget,
-            fastbootCommandDelivery = if (fastbootCommandDelivery.ordinal > operation.fastbootCommandDelivery.ordinal)
-                fastbootCommandDelivery else operation.fastbootCommandDelivery,
+            fastbootCommandDelivery = if (operation.kind == AdbOperationKind.FASTBOOT_FLASH)
+                fastbootCommandDelivery else if (fastbootCommandDelivery.ordinal > operation.fastbootCommandDelivery.ordinal)
+                    fastbootCommandDelivery else operation.fastbootCommandDelivery,
+            fastbootFlashAwaitingConfirmation = fastbootFlashAwaitingConfirmation,
             transferBytes = transferBytes,
             transferLength = transferLength,
             transferLengthKnown = transferLengthKnown,

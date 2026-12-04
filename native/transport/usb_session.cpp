@@ -259,6 +259,26 @@ int UsbSession::startFastbootDownload(int borrowedFd) noexcept {
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
+int UsbSession::startFastbootFlash(int borrowedFd, std::string partition,
+                                   FastbootSlotPolicy slotPolicy) noexcept {
+    if (borrowedFd < 0 || !validFastbootPartition(partition)) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    auto source = UniqueFd::duplicate(borrowedFd);
+    if (source.get() < 0) { return LIBUSB_ERROR_IO; }
+    try {
+        if (fastbootOperation_ == nullptr) {
+            fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
+        }
+        return fastbootOperation_->submitFlash(std::move(source), std::move(partition), slotPolicy)
+            ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
+}
+
+int UsbSession::confirmFastbootFlash(bool approve) noexcept {
+    return fastbootOperation_ != nullptr && fastbootOperation_->confirmFlash(approve)
+        ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+}
+
 int UsbSession::startAdbShell(std::string command) noexcept {
     if (protocol_ != 1 || adbHandshakeWorker_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     const auto handshake = adbHandshakeWorker_->snapshot();
@@ -451,6 +471,23 @@ int UsbSessionRegistry::startFastbootDownload(std::int64_t id, std::int64_t gene
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
     return session_->startFastbootDownload(borrowedFd);
+}
+
+int UsbSessionRegistry::startFastbootFlash(std::int64_t id, std::int64_t generation,
+                                           int borrowedFd, std::string partition,
+                                           FastbootSlotPolicy slotPolicy) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startFastbootFlash(borrowedFd, std::move(partition), slotPolicy);
+}
+
+int UsbSessionRegistry::confirmFastbootFlash(std::int64_t id, std::int64_t generation,
+                                             bool approve) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->confirmFastbootFlash(approve);
 }
 
 int UsbSessionRegistry::startAdbShell(std::int64_t id, std::int64_t generation,

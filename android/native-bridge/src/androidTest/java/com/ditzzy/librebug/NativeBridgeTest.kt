@@ -98,6 +98,23 @@ class NativeBridgeTest {
         }
     }
 
+    @Test fun fastbootFlashValidatesPartitionAndSlotAndPreservesBorrowedDescriptor() {
+        assertEquals(-2, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, -1, "boot",
+            FastbootSlotPolicy.CURRENT.ordinal))
+        assertEquals(-2, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, 0, "bad/partition",
+            FastbootSlotPolicy.CURRENT.ordinal))
+        assertEquals(-2, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, 0, "boot",
+            FastbootSlotPolicy.values().size))
+        val pipe = ParcelFileDescriptor.createPipe()
+        try {
+            val borrowed = pipe[0].fd
+            assertEquals(-5, NativeBridge.startFastbootFlash(Long.MAX_VALUE, 1, borrowed, "boot",
+                FastbootSlotPolicy.CURRENT.ordinal))
+            assertTrue(Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_GETFD, 0) >= 0)
+            assertEquals(-5, NativeBridge.confirmFastbootFlash(Long.MAX_VALUE, 1, true))
+        } finally { pipe.forEach { it.close() } }
+    }
+
     @Test fun shellInputAndResizeValidateBoundsAndRejectStaleSessions() {
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf()))
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, ByteArray(4097)))
