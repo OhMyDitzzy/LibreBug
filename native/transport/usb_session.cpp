@@ -244,6 +244,21 @@ int UsbSession::startFastbootReboot(FastbootRebootTarget target) noexcept {
     } catch (...) { return LIBUSB_ERROR_NO_MEM; }
 }
 
+int UsbSession::startFastbootDownload(int borrowedFd) noexcept {
+    if (borrowedFd < 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+    if (protocol_ != 3 || bulkTransport_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
+    std::uint64_t length = 0;
+    if (!fastbootDownloadFileLength(borrowedFd, &length)) { return LIBUSB_ERROR_INVALID_PARAM; }
+    auto source = UniqueFd::duplicate(borrowedFd);
+    if (source.get() < 0) { return LIBUSB_ERROR_IO; }
+    try {
+        if (fastbootOperation_ == nullptr) {
+            fastbootOperation_ = std::make_unique<FastbootOperation>(*bulkTransport_);
+        }
+        return fastbootOperation_->submitDownload(std::move(source)) ? LIBUSB_SUCCESS : LIBUSB_ERROR_BUSY;
+    } catch (...) { return LIBUSB_ERROR_NO_MEM; }
+}
+
 int UsbSession::startAdbShell(std::string command) noexcept {
     if (protocol_ != 1 || adbHandshakeWorker_ == nullptr) { return LIBUSB_ERROR_NOT_SUPPORTED; }
     const auto handshake = adbHandshakeWorker_->snapshot();
@@ -428,6 +443,14 @@ int UsbSessionRegistry::startFastbootReboot(std::int64_t id, std::int64_t genera
     if (changing_) { return LIBUSB_ERROR_BUSY; }
     if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
     return session_->startFastbootReboot(target);
+}
+
+int UsbSessionRegistry::startFastbootDownload(std::int64_t id, std::int64_t generation,
+                                             int borrowedFd) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (changing_) { return LIBUSB_ERROR_BUSY; }
+    if (!session_ || id != id_ || generation != generation_) { return LIBUSB_ERROR_NOT_FOUND; }
+    return session_->startFastbootDownload(borrowedFd);
 }
 
 int UsbSessionRegistry::startAdbShell(std::int64_t id, std::int64_t generation,

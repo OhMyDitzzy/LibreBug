@@ -28,10 +28,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -47,6 +51,21 @@ bool parse(std::string_view packet, FastbootResponse* response) {
 }
 std::string output(const std::vector<std::uint8_t>& bytes) { return {bytes.begin(), bytes.end()}; }
 
+UniqueFd imageFile(std::string_view bytes) {
+    char path[] = "/tmp/librebug-fastboot-image-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    CHECK(unlink(path) == 0);
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto count = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+        CHECK(count > 0);
+        offset += static_cast<std::size_t>(count);
+    }
+    CHECK(lseek(fd, 0, SEEK_SET) == 0);
+    return UniqueFd(fd);
+}
+
 class ScriptTransport final : public AdbByteTransport {
 public:
     std::deque<std::string> replies;
@@ -54,26 +73,32 @@ public:
     AdbIoStatus writeStatus = AdbIoStatus::Ok;
     bool shortWrite = false;
     bool waitUntilDeadline = false;
+    int waitReadCall = -1;
+    int failReadCall = -1;
+    AdbIoStatus readStatusAt = AdbIoStatus::Detached;
     bool repeatInfo = false;
     bool lateReply = false;
     void setDeadline(Clock::time_point deadline) noexcept override { deadline_ = deadline; }
     AdbIoStatus write(const std::uint8_t* data, std::size_t size, std::size_t* actual) noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
         writes_.emplace_back(reinterpret_cast<const char*>(data), size);
-        *actual = shortWrite ? size - 1 : size;
+        const auto call = writeCount_++;
+        *actual = shortWrite || static_cast<int>(call) == shortWriteCall_ ? size - 1 : size;
         return writeStatus;
     }
     AdbIoStatus read(std::uint8_t* data, std::size_t size, std::size_t* actual) noexcept override {
         std::unique_lock<std::mutex> lock(mutex_);
         CHECK(size == 256);
+        const auto call = readCount_++;
         reading_ = true;
         changed_.notify_all();
-        if (waitUntilDeadline) {
+        if (waitUntilDeadline || static_cast<int>(call) == waitReadCall) {
             changed_.wait_until(lock, deadline_, [this] { return cancelled_; });
             *actual = 0;
             return cancelled_ ? AdbIoStatus::Cancelled : AdbIoStatus::Timeout;
         }
         if (cancelled_) { *actual = 0; return AdbIoStatus::Cancelled; }
+        if (static_cast<int>(call) == failReadCall) { *actual = 0; return readStatusAt; }
         if (readStatus != AdbIoStatus::Ok) { *actual = 0; return readStatus; }
         if (lateReply) {
             changed_.wait_until(lock, deadline_ + std::chrono::milliseconds(5), [this] { return cancelled_; });
@@ -98,12 +123,20 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         return changed_.wait_for(lock, std::chrono::seconds(2), [this] { return reading_; });
     }
+    bool waitReadingCall(int call) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(2), [this, call] { return readCount_ > call; });
+    }
     std::vector<std::string> writes() { std::lock_guard<std::mutex> lock(mutex_); return writes_; }
     bool cancelled() { std::lock_guard<std::mutex> lock(mutex_); return cancelled_; }
+    void shortWriteOnCall(int call) { std::lock_guard<std::mutex> lock(mutex_); shortWriteCall_ = call; }
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<std::string> writes_;
+    int writeCount_ = 0;
+    int readCount_ = 0;
+    int shortWriteCall_ = -1;
     Clock::time_point deadline_;
     bool reading_ = false;
     bool cancelled_ = false;
@@ -146,6 +179,14 @@ void checkParser() {
     CHECK(validFastbootVariable(std::string(57, 'a')));
     for (const auto invalid : {"", "bad name", "x\n", "x;reboot", "x/boot", "-a", "é"}) { CHECK(!validFastbootVariable(invalid)); }
     CHECK(!validFastbootVariable(std::string(58, 'a')));
+    std::uint64_t limit = 0;
+    CHECK(parseFastbootMaxDownloadSize("0x1000", &limit) && limit == 4096);
+    CHECK(parseFastbootMaxDownloadSize("  4096\r\n", &limit) && limit == 4096);
+    CHECK(parseFastbootMaxDownloadSize("0XFFFFFFFF", &limit) && limit == 0xffffffffULL);
+    for (const auto invalid : {"", "0", "0x0", "-1", "+1", "1k", "0xg", "0x10000000000000000"}) {
+        CHECK(!parseFastbootMaxDownloadSize(invalid, &limit));
+    }
+    CHECK(!parseFastbootMaxDownloadSize("10", nullptr));
 }
 void checkGetvarTranscriptReuseAndUnknown() {
     ScriptTransport transport;
@@ -335,6 +376,128 @@ void checkRebootCommandsAndAcknowledgement() {
         operation.join();
     }
 }
+
+void checkFastbootDownloadStreamsAndKeepsItsSession() {
+    {
+        ScriptTransport transport;
+        transport.replies = {"INFOcapacity", std::string(fastboot_fixture::MaxDownloadSizeReply),
+            std::string(fastboot_fixture::DownloadDataFiveBytes), "INFOwriting",
+            std::string(fastboot_fixture::DownloadOkayReply)};
+        auto source = imageFile("image");
+        const int sourceFd = source.get();
+        FastbootOperation operation(transport);
+        CHECK(operation.submitDownload(std::move(source)));
+        const auto result = terminal(operation);
+        CHECK(result.kind == AdbOperationKind::FastbootDownload);
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.error == AdbServiceOperationError::None);
+        CHECK(result.transferLengthKnown && result.transferLength == 5 && result.transferBytes == 5);
+        const auto writes = transport.writes();
+        CHECK(writes.size() == 3);
+        CHECK(writes[0] == std::string(fastboot_fixture::MaxDownloadSizeCommand));
+        CHECK(writes[1] == fastboot_fixture::DownloadCommandFiveBytes);
+        CHECK(writes[2] == "image");
+        CHECK(output(result.stdoutBytes).find("capacity") != std::string::npos);
+        CHECK(output(result.stdoutBytes).find("writing") != std::string::npos);
+        CHECK(output(result.stdoutBytes).find("OKAY\n") == std::string::npos);
+        CHECK(!transport.cancelled() && fcntl(sourceFd, F_GETFD) == -1);
+
+        transport.replies = {"OKAYnext"};
+        CHECK(operation.submit("product"));
+        CHECK(terminal(operation).status == AdbServiceOperationStatus::Complete);
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {std::string(fastboot_fixture::DownloadLimitTooSmallReply)};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitDownload(imageFile("image")));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(result.transferBytes == 0 && result.transferLength == 5);
+        CHECK(transport.writes() == std::vector<std::string>{std::string(fastboot_fixture::MaxDownloadSizeCommand)});
+        CHECK(!transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {std::string(fastboot_fixture::MaxDownloadSizeReply), "DATA00000004"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitDownload(imageFile("image")));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::ProtocolFailure);
+        CHECK(transport.writes().size() == 2 && transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {std::string(fastboot_fixture::MaxDownloadSizeReply),
+            std::string(fastboot_fixture::DownloadDataFiveBytes)};
+        transport.shortWriteOnCall(2);
+        FastbootOperation operation(transport);
+        CHECK(operation.submitDownload(imageFile("image")));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.transferBytes == 4);
+        CHECK(transport.writes().size() == 3 && transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {std::string(fastboot_fixture::MaxDownloadSizeReply),
+            std::string(fastboot_fixture::DownloadDataFiveBytes)};
+        transport.failReadCall = 2;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitDownload(imageFile("image")));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Detached);
+        CHECK(result.transferBytes == 5 && transport.writes().size() == 3 && transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {std::string(fastboot_fixture::MaxDownloadSizeReply),
+            std::string(fastboot_fixture::DownloadDataFiveBytes)};
+        transport.waitReadCall = 2;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitDownload(imageFile("image")));
+        CHECK(transport.waitReadingCall(2));
+        operation.cancel();
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Cancelled && result.transferBytes == 5);
+        CHECK(transport.writes().size() == 3);
+        operation.join();
+    }
+
+    {
+        int pipeFds[2]{};
+        CHECK(pipe(pipeFds) == 0);
+        UniqueFd source(pipeFds[0]);
+        UniqueFd sink(pipeFds[1]);
+        CHECK(sink.get() >= 0);
+        std::uint64_t length = 0;
+        CHECK(!fastbootDownloadFileLength(source.get(), &length));
+        ScriptTransport transport;
+        FastbootOperation operation(transport);
+        CHECK(!operation.submitDownload(std::move(source)));
+        CHECK(transport.writes().empty());
+    }
+}
+
+void checkFastbootDownloadSourceBounds() {
+    std::uint64_t length = 0;
+    auto empty = imageFile("");
+    CHECK(!fastbootDownloadFileLength(empty.get(), &length));
+
+    auto oversized = imageFile("x");
+    const auto tooLarge = static_cast<off_t>(std::numeric_limits<std::uint32_t>::max()) + 1;
+    CHECK(ftruncate(oversized.get(), tooLarge) == 0);
+    CHECK(!fastbootDownloadFileLength(oversized.get(), &length));
+    ScriptTransport transport;
+    FastbootOperation operation(transport);
+    CHECK(!operation.submitDownload(std::move(oversized)));
+    CHECK(transport.writes().empty());
+}
 }
 
 int main() {
@@ -344,5 +507,7 @@ int main() {
     checkShortWriteAndIoFailures();
     checkCancelDeadlineAndBounds();
     checkRebootCommandsAndAcknowledgement();
-    std::cout << "Fastboot protocol, getvar and reboot tests passed\n";
+    checkFastbootDownloadStreamsAndKeepsItsSession();
+    checkFastbootDownloadSourceBounds();
+    std::cout << "Fastboot protocol, getvar, reboot and download tests passed\n";
 }

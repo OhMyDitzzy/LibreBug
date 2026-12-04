@@ -220,7 +220,8 @@ private fun ConsoleHistory(history: List<AdbConsoleOperation>, modifier: Modifie
 
 @Composable
 private fun OperationOutput(operation: AdbConsoleOperation) {
-    val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL
+    val fastbootDownload = operation.kind == AdbOperationKind.FASTBOOT_DOWNLOAD
+    val transfer = operation.kind == AdbOperationKind.SYNC_PUSH || operation.kind == AdbOperationKind.SYNC_PULL || fastbootDownload
     val push = operation.kind == AdbOperationKind.SYNC_PUSH
     val name = operation.transferName ?: "file"
     val failed = operation.phase in listOf(AdbOperationPhase.FAILED, AdbOperationPhase.CANCELLED)
@@ -242,10 +243,15 @@ private fun OperationOutput(operation: AdbConsoleOperation) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ConsoleText("› ${operation.input}", MaterialTheme.colorScheme.primary, FontWeight.Medium)
             if (transfer) {
-                ConsoleText(stringResource(if (push) R.string.console_start_push else R.string.console_start_pull, name),
+                ConsoleText(stringResource(when {
+                    fastbootDownload -> R.string.console_start_fastboot_download
+                    push -> R.string.console_start_push
+                    else -> R.string.console_start_pull
+                }, name),
                     MaterialTheme.colorScheme.onSurfaceVariant)
-                ConsoleText(stringResource(if (push) R.string.console_sending else R.string.console_receiving,
-                    name, operation.remotePath.orEmpty(), status),
+                ConsoleText(if (fastbootDownload) stringResource(R.string.console_fastboot_downloading, name, status)
+                    else stringResource(if (push) R.string.console_sending else R.string.console_receiving,
+                        name, operation.remotePath.orEmpty(), status),
                     when { failed -> MaterialTheme.colorScheme.error; terminal -> MaterialTheme.colorScheme.tertiary
                         else -> MaterialTheme.colorScheme.onSurface })
             }
@@ -353,7 +359,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
         imeWasVisible = imeVisible
     }
     var dragOver by remember { mutableStateOf(false) }
-    val allowDrop by rememberUpdatedState(enabled && !fastboot && !preparing)
+    val allowDrop by rememberUpdatedState(enabled && !preparing)
     val receive by rememberUpdatedState(onDrop)
     val target = remember {
         object : DragAndDropTarget {
@@ -371,7 +377,8 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
             val suggestions = if (fastboot) listOf("Help" to "fastboot help", "Devices" to "fastboot devices",
                 "Product" to "fastboot getvar product", "All variables" to "fastboot getvar all",
                 "Reboot" to "fastboot reboot",
-                "Bootloader" to "fastboot reboot bootloader", "Fastbootd" to "fastboot reboot fastboot") else
+                "Bootloader" to "fastboot reboot bootloader", "Fastbootd" to "fastboot reboot fastboot",
+                "Download" to "fastboot download @file") else
                 listOf("Help" to "adb help", "Devices" to "adb devices", "Shell" to "adb shell", "Push" to "adb push @file /sdcard/Download/file.bin",
                     "Pull" to "adb pull /sdcard/Download/file.bin", "Reboot" to "adb reboot")
             suggestions.forEach { (label, command) ->
@@ -402,7 +409,7 @@ private fun CommandComposer(input: String, onInput: (String) -> Unit, attachment
                 Row(Modifier.fillMaxWidth().dragAndDropTarget(
                     shouldStartDragAndDrop = { allowDrop }, target = target),
                     verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onAttach, enabled = enabled && !fastboot && !preparing) {
+                    IconButton(onClick = onAttach, enabled = enabled && !preparing) {
                         Icon(painterResource(R.drawable.ic_attach), stringResource(R.string.console_attach_file))
                     }
                     Text(stringResource(if (preparing) R.string.console_preparing else if (dragOver) R.string.console_drop_here

@@ -60,6 +60,8 @@ class FastbootConsoleTest {
         assertEquals(ConsoleInput.FastbootReboot("bootloader"), parseConsoleInput("fastboot reboot-bootloader"))
         assertEquals(ConsoleInput.FastbootReboot("bootloader", "SERIAL"),
             parseConsoleInput("fastboot -s SERIAL reboot-bootloader"))
+        assertEquals(ConsoleInput.FastbootDownload(), parseConsoleInput("fastboot download @file"))
+        assertEquals(ConsoleInput.FastbootDownload("SERIAL"), parseConsoleInput("fastboot -s SERIAL download @file"))
     }
 
     @Test fun unsupportedOrMalformedCommandsCannotSendArbitraryFastbootWrites() {
@@ -69,8 +71,9 @@ class FastbootConsoleTest {
                 "fastboot -s SERIAL -s OTHER getvar product", "fastboot -sSERIAL getvar product",
                 "fastboot -s 'usb:/usb/1' getvar product", "fastboot -d getvar product", "fastboot devices --long",
                 "fastboot getvar -a", "fastboot getvar é", "fastboot getvar x\u0000", "fastboot getvar 'bad\u001b'",
-                "fastboot download @file", "fastboot flash boot @file", "fastboot erase userdata",
+                "fastboot flash boot @file", "fastboot erase userdata",
                 "fastboot reboot recovery", "fastboot reboot bootloader extra", "fastboot reboot-fastboot",
+                "fastboot download", "fastboot download image.img", "fastboot download @file extra",
                 "fastboot oem unlock", "fastboot shell id")) {
             assertNull(input, parseConsoleInput(input))
         }
@@ -180,5 +183,29 @@ class FastbootConsoleTest {
                 AdbOperationPhase.COMPLETE, fastbootCommandDelivery = FastbootCommandDelivery.OKAY_RECEIVED)
             assertEquals(result, lifecycle.state.value.adbOperation)
         }
+    }
+
+    @Test fun fastbootDownloadTracksFileAndKeepsSnapshotsBoundToItsOperation() {
+        val lifecycle = UsbSessionLifecycle().apply { devices(listOf(selected)) }
+        val request = lifecycle.begin(selected)!!
+        lifecycle.launch(request.generation)
+        lifecycle.opened(request.generation)
+        val id = lifecycle.beginAdbOperation(request.generation, "fastboot download @file",
+            AdbOperationKind.FASTBOOT_DOWNLOAD, transferName = "boot.img", remotePath = "bootloader RAM")!!
+        assertNull(lifecycle.beginAdbOperation(request.generation, "fastboot getvar product",
+            AdbOperationKind.FASTBOOT_GETVAR))
+        lifecycle.updateAdbOperation(request.generation, id, "", "", false, false, 0, false,
+            AdbOperationPhase.RUNNING, transferBytes = 4096, transferLength = 8192,
+            transferLengthKnown = true, transferStage = "download")
+        val running = lifecycle.state.value.adbOperation!!
+        assertEquals("boot.img", running.transferName)
+        assertEquals("bootloader RAM", running.remotePath)
+        assertEquals(4096L, running.transferBytes)
+        assertEquals(8192L, running.transferLength)
+        assertEquals("download", running.transferStage)
+        lifecycle.updateAdbOperation(request.generation, id, "", "", false, false, 0, false,
+            AdbOperationPhase.COMPLETE, transferBytes = 8192, transferLength = 8192,
+            transferLengthKnown = true, transferStage = "download")
+        assertEquals(AdbOperationPhase.COMPLETE, lifecycle.state.value.adbOperation!!.phase)
     }
 }

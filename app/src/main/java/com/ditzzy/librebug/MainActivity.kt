@@ -47,6 +47,7 @@ import com.ditzzy.librebug.ui.theme.LibreBugTheme
 import com.ditzzy.librebug.usb.ConsoleInput
 import com.ditzzy.librebug.usb.UsbCandidate
 import com.ditzzy.librebug.usb.UsbHostController
+import com.ditzzy.librebug.usb.UsbProtocol
 import com.ditzzy.librebug.usb.consoleDisplayName
 import com.ditzzy.librebug.usb.manualStorageDocumentId
 import com.ditzzy.librebug.usb.parseConsoleInput
@@ -207,7 +208,11 @@ class MainActivity : ComponentActivity() {
                     // Preserve the actual basename for a directory destination; display labels may be truncated.
                     attachment = ConsoleAttachment(uri.toString(), displayName, generation, permission != null,
                         name.takeIf { it.length <= 4095 } ?: "")
-                    if (parseConsoleInput(input) !is ConsoleInput.Push && !input.trimStart().startsWith("adb push ")) {
+                    val fastbootReady = controller.state.value.selected?.spec?.protocol == UsbProtocol.FASTBOOT
+                    if (fastbootReady && parseConsoleInput(input) !is ConsoleInput.FastbootDownload) {
+                        input = "fastboot download @file"
+                    } else if (!fastbootReady && parseConsoleInput(input) !is ConsoleInput.Push &&
+                        !input.trimStart().startsWith("adb push ")) {
                         val component = displayName.replace('/', '_').replace(',', '_')
                         val path = "/sdcard/Download/$component"
                         input = "adb push @file ${quoteConsoleArgument(path)}"
@@ -239,6 +244,13 @@ class MainActivity : ComponentActivity() {
             is ConsoleInput.FastbootGetvar, is ConsoleInput.FastbootReboot -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }
                 if (!controller.runFastbootCommand(input)) message = getString(R.string.console_not_ready)
+            }
+            is ConsoleInput.FastbootDownload -> {
+                val file = attachment
+                if (file == null) { chooseAttachment(); return }
+                if (controller.runFastbootDownload(input, Uri.parse(file.uri), file.generation, file.fileName)) {
+                    removeAttachment()
+                } else message = getString(R.string.console_not_ready)
             }
             is ConsoleInput.Execute -> {
                 if (attachment != null) { message = getString(R.string.console_attachment_push_only); return }

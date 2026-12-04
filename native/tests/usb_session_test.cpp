@@ -406,6 +406,7 @@ void checkFastbootBulkTransportAndSessionGuards(int borrowed) {
     CHECK(id > 0 && backend.transportCreated);
     CHECK(registry.startFastbootGetvar(id, 2, "product") == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootGetvar(id + 1, 1, "product") == LIBUSB_ERROR_NOT_FOUND);
+    CHECK(registry.startFastbootDownload(id, 2, borrowed) == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootGetvar(id, 1, "bad name") == LIBUSB_ERROR_INVALID_PARAM);
     CHECK(registry.startFastbootReboot(id, 2, librebug::FastbootRebootTarget::System) == LIBUSB_ERROR_NOT_FOUND);
     CHECK(registry.startFastbootReboot(id, 1, static_cast<librebug::FastbootRebootTarget>(99)) == LIBUSB_ERROR_INVALID_PARAM);

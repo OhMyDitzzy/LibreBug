@@ -25,6 +25,8 @@
 
 namespace librebug {
 
+bool fastbootDownloadFileLength(int fd, std::uint64_t* length) noexcept;
+
 // Uses the existing bounded console snapshot; Fastboot has no ADB handshake or channels.
 class FastbootOperation final {
 public:
@@ -35,12 +37,14 @@ public:
     FastbootOperation& operator=(const FastbootOperation&) = delete;
     bool submit(std::string variable) noexcept;
     bool submitReboot(FastbootRebootTarget target) noexcept;
+    bool submitDownload(UniqueFd source) noexcept;
     void cancel() noexcept;
     void join() noexcept;
     AdbServiceOperationSnapshot snapshot() const;
 private:
     void run() noexcept;
     bool execute(const std::string& command, bool reboot) noexcept;
+    bool executeDownload(UniqueFd source, std::uint64_t length) noexcept;
     void append(std::string_view text, bool error = false);
     void appendRebootTarget(FastbootRebootTarget target);
     bool fail(AdbServiceOperationError error, AdbIoStatus io = AdbIoStatus::Ok) noexcept;
@@ -51,8 +55,11 @@ private:
     std::thread thread_;
     AdbServiceOperationSnapshot snapshot_;
     std::string command_;
+    UniqueFd source_;
+    std::uint64_t downloadLength_ = 0;
     FastbootRebootTarget rebootTarget_ = FastbootRebootTarget::System;
     bool reboot_ = false;
+    bool downloading_ = false;
     bool queued_ = false;
     bool stopping_ = false;
     bool usable_ = true;

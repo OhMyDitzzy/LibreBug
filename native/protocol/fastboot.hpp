@@ -39,6 +39,7 @@ struct FastbootResponse {
 bool parseFastbootResponse(const std::uint8_t* bytes, std::size_t size,
                            FastbootResponse* response) noexcept;
 bool validFastbootVariable(std::string_view variable) noexcept;
+bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) noexcept;
 bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) noexcept;
 
 }

@@ -20,6 +20,8 @@
 
 #include "protocol/fastboot.hpp"
 
+#include <limits>
+
 namespace librebug {
 
 bool validFastbootVariable(std::string_view variable) noexcept {
@@ -30,6 +32,33 @@ bool validFastbootVariable(std::string_view variable) noexcept {
             return false;
         }
     }
+    return true;
+}
+
+bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) noexcept {
+    if (size == nullptr) { return false; }
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t' ||
+                              value.front() == '\r' || value.front() == '\n')) { value.remove_prefix(1); }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' ||
+                              value.back() == '\r' || value.back() == '\n')) { value.remove_suffix(1); }
+    unsigned base = 10;
+    if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
+        value.remove_prefix(2);
+        base = 16;
+    }
+    if (value.empty()) { return false; }
+    std::uint64_t parsed = 0;
+    for (const char c : value) {
+        unsigned digit;
+        if (c >= '0' && c <= '9') { digit = static_cast<unsigned>(c - '0'); }
+        else if (base == 16 && c >= 'a' && c <= 'f') { digit = static_cast<unsigned>(c - 'a' + 10); }
+        else if (base == 16 && c >= 'A' && c <= 'F') { digit = static_cast<unsigned>(c - 'A' + 10); }
+        else { return false; }
+        if (digit >= base || parsed > (std::numeric_limits<std::uint64_t>::max() - digit) / base) { return false; }
+        parsed = parsed * base + digit;
+    }
+    if (parsed == 0) { return false; }
+    *size = parsed;
     return true;
 }
 

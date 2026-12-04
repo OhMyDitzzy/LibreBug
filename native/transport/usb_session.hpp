@@ -79,6 +79,7 @@ public:
     AdbHandshakeWorkerSnapshot adbHandshakeSnapshot() const noexcept;
     int startFastbootGetvar(std::string variable) noexcept;
     int startFastbootReboot(FastbootRebootTarget target) noexcept;
+    int startFastbootDownload(int borrowedFd) noexcept;
     int startAdbShell(std::string command) noexcept;
     int writeAdbShellInput(std::vector<std::uint8_t> data) noexcept;
     int resizeAdbShell(int rows, int columns) noexcept;
@@ -116,6 +117,7 @@ public:
                                                      std::int64_t generation) const noexcept;
     int startFastbootGetvar(std::int64_t id, std::int64_t generation, std::string variable) noexcept;
     int startFastbootReboot(std::int64_t id, std::int64_t generation, FastbootRebootTarget target) noexcept;
+    int startFastbootDownload(std::int64_t id, std::int64_t generation, int borrowedFd) noexcept;
     int startAdbShell(std::int64_t id, std::int64_t generation, std::string command) noexcept;
     int writeAdbShellInput(std::int64_t id, std::int64_t generation, std::vector<std::uint8_t> data) noexcept;
     int resizeAdbShell(std::int64_t id, std::int64_t generation, int rows, int columns) noexcept;

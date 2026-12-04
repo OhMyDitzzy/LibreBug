@@ -57,6 +57,10 @@
     <string name="usb_fastboot_reboot_timeout">Timed out waiting for the Fastboot reboot response. %1$s</string>
     <string name="usb_fastboot_reboot_detached">USB disconnected before Fastboot confirmed the reboot. %1$s</string>
     <string name="usb_fastboot_reboot_failed">Fastboot reboot did not complete (%2$d, transport %3$d). %1$s</string>
+    <string name="usb_fastboot_download_start_failed">Could not start Fastboot download (code %1$d). Choose a non-empty, seekable image under 4 GiB.</string>
+    <string name="usb_fastboot_download_cancelled">Fastboot download cancelled after %1$d bytes. The bootloader buffer may be incomplete.</string>
+    <string name="usb_fastboot_download_failed">Fastboot download failed (error %1$d, transport %2$d) after %3$d bytes. Reconnect before another download.</string>
+    <string name="usb_fastboot_download_too_large">Image size %1$d exceeds the target limit; no image bytes were sent.</string>
     <string name="usb_host_unavailable">This device does not support USB host mode.</string>
     <string name="usb_no_devices">No ADB or Fastboot interface found. Connect a device with a USB OTG cable. For ADB, enable USB debugging on the target device.</string>
     <string name="usb_connect">Connect</string>

@@ -88,6 +88,16 @@ class NativeBridgeTest {
         }
     }
 
+    @Test fun fastbootDownloadValidatesFileDescriptorAndRejectsStaleSessions() {
+        assertEquals(-2, NativeBridge.startFastbootDownload(Long.MAX_VALUE, 1, -1))
+        val pipe = ParcelFileDescriptor.createPipe()
+        try {
+            assertEquals(-5, NativeBridge.startFastbootDownload(Long.MAX_VALUE, 1, pipe[0].fd))
+        } finally {
+            pipe.forEach { it.close() }
+        }
+    }
+
     @Test fun shellInputAndResizeValidateBoundsAndRejectStaleSessions() {
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, byteArrayOf()))
         assertEquals(-2, NativeBridge.writeAdbShellInput(Long.MAX_VALUE, 1, ByteArray(4097)))

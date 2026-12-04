@@ -252,6 +252,12 @@ jint startFastbootReboot(JNIEnv*, jobject, jlong id, jlong generation, jint targ
     } catch (...) { return LIBUSB_ERROR_OTHER; }
 }
 
+jint startFastbootDownload(JNIEnv*, jobject, jlong id, jlong generation, jint fd) noexcept {
+    if (fd < 0) { return LIBUSB_ERROR_INVALID_PARAM; }
+    try { return librebug::usbSessions().startFastbootDownload(id, generation, fd); }
+    catch (...) { return LIBUSB_ERROR_OTHER; }
+}
+
 jint cancelAdbOperation(JNIEnv*, jobject, jlong id, jlong generation) noexcept {
     try { return librebug::usbSessions().cancelAdbOperation(id, generation); }
     catch (...) { return LIBUSB_ERROR_OTHER; }
@@ -401,6 +407,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeStartAdbSync", "(JJIILjava/lang/String;)I", reinterpret_cast<void*>(startAdbSync)},
         {"nativeStartFastbootGetvar", "(JJ[B)I", reinterpret_cast<void*>(startFastbootGetvar)},
         {"nativeStartFastbootReboot", "(JJI)I", reinterpret_cast<void*>(startFastbootReboot)},
+        {"nativeStartFastbootDownload", "(JJI)I", reinterpret_cast<void*>(startFastbootDownload)},
         {"nativeCancelAdbOperation", "(JJ)I", reinterpret_cast<void*>(cancelAdbOperation)},
         {"nativeAdbOperationSnapshot", "(JJ)[B", reinterpret_cast<void*>(adbOperationSnapshot)},
         {"nativeCheckRuntime", "()I", reinterpret_cast<void*>(checkRuntime)},

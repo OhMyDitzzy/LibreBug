@@ -34,4 +34,10 @@ inline constexpr std::string_view RebootSystemCommand = "reboot";
 inline constexpr std::string_view RebootBootloaderCommand = "reboot-bootloader";
 inline constexpr std::string_view RebootFastbootdCommand = "reboot-fastboot";
 inline constexpr std::string_view RebootOkayReply = "OKAY";
+inline constexpr std::string_view MaxDownloadSizeCommand = "getvar:max-download-size";
+inline constexpr std::string_view MaxDownloadSizeReply = "OKAY0x1000";
+inline constexpr std::string_view DownloadLimitTooSmallReply = "OKAY4";
+inline constexpr std::string_view DownloadCommandFiveBytes = "download:00000005";
+inline constexpr std::string_view DownloadDataFiveBytes = "DATA00000005";
+inline constexpr std::string_view DownloadOkayReply = "OKAY";
 }

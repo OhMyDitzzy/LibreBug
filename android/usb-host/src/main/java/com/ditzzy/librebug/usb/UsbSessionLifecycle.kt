@@ -126,7 +126,8 @@ internal class UsbSessionLifecycle(hostSupported: Boolean = true) {
     fun beginAdbOperation(token: Long, input: String, kind: AdbOperationKind = AdbOperationKind.SHELL,
                           transferName: String? = null, remotePath: String? = null,
                           interactiveShell: Boolean = false): Long? {
-        val fastboot = kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT)
+        val fastboot = kind in listOf(AdbOperationKind.FASTBOOT_GETVAR, AdbOperationKind.FASTBOOT_REBOOT,
+            AdbOperationKind.FASTBOOT_DOWNLOAD)
         val protocol = if (fastboot) UsbProtocol.FASTBOOT else UsbProtocol.ADB
         val activeOperation = state.value.adbOperation?.phase
         if (!isCurrent(token) || state.value.phase != UsbPhase.CONNECTED ||

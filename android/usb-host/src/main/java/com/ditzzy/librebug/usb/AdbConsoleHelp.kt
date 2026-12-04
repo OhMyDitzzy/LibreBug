@@ -85,6 +85,7 @@ internal val FASTBOOT_CONSOLE_HELP = """
       fastboot [-s SERIAL] getvar all
       fastboot [-s SERIAL] reboot [bootloader|fastboot]
       fastboot [-s SERIAL] reboot-bootloader
+      fastboot [-s SERIAL] download @file
 
     Select and connect the Fastboot interface using Devices first.
     Without -s, commands use that explicitly selected session.
@@ -98,11 +99,14 @@ internal val FASTBOOT_CONSOLE_HELP = """
     protocol failure, disconnect and reconnect before another command.
     Reboot waits for the target's final response. If USB disconnects first,
     the command result is unknown; reconnect and inspect the device manually.
-    Download, flash and other Fastboot commands are not available yet.
+    Download streams one seekable image into bootloader RAM; it does not flash
+    a partition. It requires the target's max-download-size and is limited to
+    less than 4 GiB. Flash and other Fastboot commands are not available yet.
 
     Examples:
       fastboot getvar product
       fastboot getvar current-slot
       fastboot -s SERIAL123 getvar is-userspace
       fastboot -s SERIAL123 reboot bootloader
+      fastboot -s SERIAL123 download @file
 """.trimIndent() + "\n"

@@ -90,7 +90,7 @@
       "source_file": "fastboot/README.md",
       "source_sha256": "80ec86800f94715c70b69d4bb60b0d15b8e0684276dff3ac22fe8227ec5a9093",
       "fixture": "fastboot_known_answer.hpp",
-      "generator": "Manually specified getvar/reboot command and status transcripts plus NUL-terminated TEXT; no upstream code copied."
+      "generator": "Manually specified getvar/reboot/download command and status transcripts plus NUL-terminated TEXT; no upstream code copied."
     },
     {
       "name": "Fastboot message and getvar reference",
@@ -99,7 +99,7 @@
       "source_file": "fastboot/fastboot_driver.cpp",
       "source_sha256": "7ff6f646dd0dfd16bdcb40595573a4b62a3ff895b2d70489aa1e9d73bfb2b7a0",
       "fixture": "fastboot_known_answer.hpp",
-      "generator": "Manually specified getvar/reboot command and status transcripts plus NUL-terminated TEXT; no upstream code copied."
+      "generator": "Manually specified getvar/reboot/download command and status transcripts plus NUL-terminated TEXT; no upstream code copied."
     },
     {
       "name": "Fastboot host command reference",
@@ -108,7 +108,7 @@
       "source_file": "fastboot/fastboot.cpp",
       "source_sha256": "be263735f35c02e0f8f6a6ea719d1d6585560d9d98531c0e63f310959163db74",
       "fixture": "fastboot_known_answer.hpp",
-      "generator": "Manually specified getvar/reboot command and status transcripts plus NUL-terminated TEXT; no upstream code copied."
+      "generator": "Manually specified getvar/reboot/download command and status transcripts plus NUL-terminated TEXT; no upstream code copied."
     }
   ],
   "files": {
@@ -117,6 +117,6 @@
     "aosp_android_pubkey.inc": "dee486d00b8cb6e86cbaa6af33a3155f7370cccc9327879afcdab6b40cc18b0b",
     "adb_shell_known_answer.hpp": "cdc4c2d7165cee75e219795c7422e406981af4e8d82b7734793bee332aa21512",
     "adb_reboot_known_answer.hpp": "faf2e19bdaa739b9998a81c815c64a6f5f2436abe205f988255189c5f5dcde3b",
-    "fastboot_known_answer.hpp": "c1b466515a2c3d2ec04cb2ae784825d74d300dd99009093d170751a88fa6e718"
+    "fastboot_known_answer.hpp": "c025d6683b7debcab1e5972993d5a411679443c7c312814ee07537756904a5f1"
   }
 }
