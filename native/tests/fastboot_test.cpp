@@ -604,7 +604,7 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
 
     {
         ScriptTransport transport;
-        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYyes", "OKAYno"};
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYyes", "OKAYno"};
         FastbootOperation operation(transport);
         CHECK(operation.submitFlash(imageFile("image"), "system", FastbootSlotPolicy::Current));
         const auto result = terminal(operation);
