@@ -631,11 +631,12 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
         for (auto& target : plan) {
             value.clear();
             if (!query("partition-size:" + target.name, &value, &remoteFailure, nullptr)) { return remoteFailure; }
-            if (!parseFastbootMaxDownloadSize(value, &target.size)) {
+            if (!parseFastbootPartitionSize(value, &target.size)) {
                 return invalid("Target did not report a valid partition size. No partition data was sent.");
             }
             if (length > target.size) {
-                return invalid("Image is larger than " + target.name + ". No partition data was sent.");
+                return invalid("Image is larger than " + target.name + " (image: " + std::to_string(length) +
+                    " bytes; partition: " + std::to_string(target.size) + " bytes). No partition data was sent.");
             }
         }
         if (length > std::numeric_limits<std::uint64_t>::max() / plan.size()) {

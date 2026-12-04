@@ -43,6 +43,7 @@ bool parseFastbootResponse(const std::uint8_t* bytes, std::size_t size,
                            FastbootResponse* response) noexcept;
 bool validFastbootVariable(std::string_view variable) noexcept;
 bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) noexcept;
+bool parseFastbootPartitionSize(std::string_view value, std::uint64_t* size) noexcept;
 bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) noexcept;
 bool validFastbootPartition(std::string_view partition) noexcept;
 bool resolveFastbootPartitionTargets(std::string_view partition, FastbootSlotPolicy policy,

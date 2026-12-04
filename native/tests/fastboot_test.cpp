@@ -203,6 +203,20 @@ void checkParser() {
         CHECK(!parseFastbootMaxDownloadSize(invalid, &limit));
     }
     CHECK(!parseFastbootMaxDownloadSize("10", nullptr));
+    CHECK(parseFastbootPartitionSize("4000000", &limit) && limit == 67108864ULL);
+    CHECK(parseFastbootPartitionSize("0x4000000", &limit) && limit == 67108864ULL);
+    CHECK(parseFastbootPartitionSize("  0X4000000\r\n", &limit) && limit == 67108864ULL);
+    CHECK(parseFastbootPartitionSize("10", &limit) && limit == 16);
+    CHECK(parseFastbootPartitionSize("aBcDeF", &limit) && limit == 0xabcdefULL);
+    CHECK(parseFastbootPartitionSize("ffffffffffffffff", &limit) &&
+        limit == std::numeric_limits<std::uint64_t>::max());
+    for (const auto invalid : {"", " \t\r\n", "0", "0000", "0x0", "0x", "-1", "+1", "1k", "0xg",
+                               "4 000000", "10000000000000000", "0x10000000000000000"}) {
+        limit = 123;
+        CHECK(!parseFastbootPartitionSize(invalid, &limit));
+        CHECK(limit == 123);
+    }
+    CHECK(!parseFastbootPartitionSize("10", nullptr));
     for (const auto valid : {"boot", "system_a", "super", "vendor_boot_b"}) {
         CHECK(validFastbootPartition(valid));
     }
@@ -714,6 +728,52 @@ void checkFastbootRawFlashPreflightAndConfirmation() {
         CHECK(transport.writes().empty() && !transport.cancelled());
     }
 }
+
+void checkFastbootPartitionSizePreflight() {
+    for (const std::uint64_t length : {67108864ULL, 67108865ULL}) {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x8000000", "OKAYyes", "OKAYa", "FAILGetVar Variable Not found",
+            "OKAY4000000"};
+        auto source = imageFile("image");
+        CHECK(ftruncate(source.get(), static_cast<off_t>(length)) == 0);
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(std::move(source), "vendor_boot", FastbootSlotPolicy::Current));
+        if (length == 67108864ULL) {
+            const auto plan = waitForFlashConfirmation(operation);
+            CHECK(plan.transferLengthKnown && plan.transferLength == length && plan.transferBytes == 0);
+            CHECK(plan.stderrBytes.empty());
+            CHECK(output(plan.stdoutBytes).find("vendor_boot_a · 67108864 bytes · physical") != std::string::npos);
+            CHECK(operation.confirmFlash(false));
+        }
+        const auto result = terminal(operation);
+        CHECK(result.status == (length == 67108864ULL
+            ? AdbServiceOperationStatus::Cancelled : AdbServiceOperationStatus::Failed));
+        CHECK(result.error == AdbServiceOperationError::InvalidArgument);
+        if (length > 67108864ULL) {
+            CHECK(output(result.stderrBytes).find("image: 67108865 bytes; partition: 67108864 bytes") != std::string::npos);
+        }
+        CHECK(result.transferBytes == 0);
+        CHECK(result.fastbootCommandDelivery == FastbootCommandDelivery::NotStarted);
+        CHECK(transport.writes() == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:vendor_boot",
+            "getvar:current-slot", "getvar:is-logical:vendor_boot_a", "getvar:partition-size:vendor_boot_a"}));
+        CHECK(!transport.cancelled());
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x8000000", "OKAYyes", "OKAYa", "OKAYno", "OKAY10000000000000000"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "vendor_boot", FastbootSlotPolicy::Current));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed &&
+            result.error == AdbServiceOperationError::InvalidArgument);
+        CHECK(output(result.stderrBytes).find("valid partition size") != std::string::npos);
+        CHECK(result.transferBytes == 0 && !result.fastbootFlashAwaitingConfirmation);
+        CHECK(transport.writes() == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:vendor_boot",
+            "getvar:current-slot", "getvar:is-logical:vendor_boot_a", "getvar:partition-size:vendor_boot_a"}));
+        CHECK(!transport.cancelled());
+    }
+}
 }
 
 int main() {
@@ -726,5 +786,6 @@ int main() {
     checkFastbootDownloadStreamsAndKeepsItsSession();
     checkFastbootDownloadSourceBounds();
     checkFastbootRawFlashPreflightAndConfirmation();
-    std::cout << "Fastboot protocol, getvar, reboot and download tests passed\n";
+    checkFastbootPartitionSizePreflight();
+    std::cout << "Fastboot protocol, getvar, reboot, download and raw flash tests passed\n";
 }

@@ -36,13 +36,14 @@ bool validFastbootVariable(std::string_view variable) noexcept {
     return true;
 }
 
-bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) noexcept {
+namespace {
+
+bool parseFastbootSize(std::string_view value, unsigned base, std::uint64_t* size) noexcept {
     if (size == nullptr) { return false; }
     while (!value.empty() && (value.front() == ' ' || value.front() == '\t' ||
                               value.front() == '\r' || value.front() == '\n')) { value.remove_prefix(1); }
     while (!value.empty() && (value.back() == ' ' || value.back() == '\t' ||
                               value.back() == '\r' || value.back() == '\n')) { value.remove_suffix(1); }
-    unsigned base = 10;
     if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
         value.remove_prefix(2);
         base = 16;
@@ -61,6 +62,17 @@ bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) n
     if (parsed == 0) { return false; }
     *size = parsed;
     return true;
+}
+
+}
+
+bool parseFastbootMaxDownloadSize(std::string_view value, std::uint64_t* size) noexcept {
+    return parseFastbootSize(value, 10, size);
+}
+
+bool parseFastbootPartitionSize(std::string_view value, std::uint64_t* size) noexcept {
+    // AOSP also treats partition-size values without a 0x prefix as hexadecimal.
+    return parseFastbootSize(value, 16, size);
 }
 
 bool fastbootRebootCommand(FastbootRebootTarget target, std::string* command) noexcept {
