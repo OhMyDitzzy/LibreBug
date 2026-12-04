@@ -66,6 +66,10 @@
     <string name="usb_fastboot_flash_cancelled_uncertain">Flash stopped after %1$d image bytes. The target may have changed; inspect it before retrying.</string>
     <string name="usb_fastboot_flash_cancelled_acknowledged">The target acknowledged the flash before cancellation. Verify the device before continuing.</string>
     <string name="usb_fastboot_flash_failed">Fastboot flash failed (error %1$d, transport %2$d) after %3$d image bytes. The target may have changed; do not retry until you inspect it.</string>
+    <string name="usb_fastboot_flash_timeout_before_write">Download timed out after %1$d image bytes, before flashing the current partition. Re-enter Fastboot on the target before another command.</string>
+    <string name="usb_fastboot_flash_detached_before_write">USB disconnected after %1$d image bytes, before flashing the current partition. Re-enter Fastboot on the target before another command.</string>
+    <string name="usb_fastboot_flash_failed_before_write">Fastboot stopped before flashing the current partition (error %1$d, transport %2$d; %3$d image bytes transferred). Re-enter Fastboot on the target before another command.</string>
+    <string name="usb_fastboot_transfer_session_closed">LibreBug closed the USB session after an interrupted Fastboot transfer. Re-enter Fastboot on the target before reconnecting.</string>
     <string name="usb_fastboot_flash_timeout">Fastboot flash timed out. The target may still have changed; reconnect and inspect it before retrying.</string>
     <string name="usb_fastboot_flash_detached">USB disconnected during flash. The target may have changed; reconnect and inspect it before retrying.</string>
     <string name="usb_fastboot_flash_provider_failed">The selected image provider reported an error before writing. The partition was not flashed.</string>

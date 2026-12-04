@@ -543,7 +543,8 @@ class UsbSessionService : Service() {
                     postOperationUpdate {
                         if (!destroyed && lease === current && controller.isCurrent(current.generation)) {
                             controller.adbOperationSnapshot(current.generation, operationId, publishedSnapshot)
-                            controller.disconnect()
+                            controller.disconnect(if (fastbootDownloadTerminal || fastbootFlashTerminal)
+                                getString(R.string.usb_fastboot_transfer_session_closed) else null)
                         }
                     }
                 }

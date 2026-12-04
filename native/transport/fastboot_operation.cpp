@@ -35,6 +35,9 @@ namespace librebug {
 
 namespace {
 
+constexpr auto FastbootDataIdleTimeout = std::chrono::seconds(30);
+constexpr auto FastbootFlashIdleTimeout = std::chrono::seconds(120);
+
 bool isKnownPhysicalBootPartition(std::string_view partition) noexcept {
     if (partition.size() > 2 && partition[partition.size() - 2] == '_' &&
         (partition.back() == 'a' || partition.back() == 'b')) {
@@ -290,6 +293,45 @@ void FastbootOperation::run() noexcept {
     }
 }
 
+bool FastbootOperation::readDownloadReady(std::uint64_t length,
+    std::chrono::steady_clock::time_point deadline, bool* remoteFailure) noexcept {
+    try {
+        *remoteFailure = false;
+        std::array<std::uint8_t, 256> packet{};
+        for (std::size_t count = 0; count < 4096; ++count) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
+            transport_.setDeadline(std::min(deadline, now + FastbootDataIdleTimeout));
+            std::size_t actual = 0;
+            const auto io = transport_.read(packet.data(), packet.size(), &actual);
+            if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout);
+            }
+            FastbootResponse response;
+            if (!parseFastbootResponse(packet.data(), actual, &response)) {
+                return fail(AdbServiceOperationError::ProtocolFailure);
+            }
+            if (response.status == FastbootStatus::Info) {
+                append("(bootloader) "); append(response.payload); append("\n");
+            } else if (response.status == FastbootStatus::Text) {
+                append(response.payload);
+            } else if (response.status == FastbootStatus::Fail) {
+                append("FAIL ", true); append(response.payload, true); append("\n", true);
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.error = AdbServiceOperationError::RemoteFailure;
+                *remoteFailure = true;
+                return false;
+            } else if (response.status == FastbootStatus::Data && response.dataLength == length) {
+                return true;
+            } else {
+                return fail(AdbServiceOperationError::ProtocolFailure);
+            }
+        }
+        return fail(AdbServiceOperationError::ProtocolFailure);
+    } catch (...) { return fail(AdbServiceOperationError::AllocationFailure); }
+}
+
 bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) noexcept {
     try {
         auto failSource = [this]() {
@@ -299,7 +341,7 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) n
         const auto setIoDeadline = [this](std::chrono::steady_clock::time_point totalDeadline) {
             const auto now = std::chrono::steady_clock::now();
             if (now >= totalDeadline) { return false; }
-            transport_.setDeadline(std::min(totalDeadline, now + std::chrono::seconds(10)));
+            transport_.setDeadline(std::min(totalDeadline, now + FastbootDataIdleTimeout));
             return true;
         };
         const auto writeExact = [this, &setIoDeadline](const std::uint8_t* data, std::size_t size,
@@ -381,17 +423,7 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) n
         const auto transferDeadline = std::chrono::steady_clock::now() + std::chrono::minutes(30);
         if (!writeExact(reinterpret_cast<const std::uint8_t*>(command), static_cast<std::size_t>(commandLength),
                         transferDeadline, nullptr)) { return false; }
-        std::array<std::uint8_t, 256> packet{};
-        if (!setIoDeadline(transferDeadline)) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
-        std::size_t actual = 0;
-        auto io = transport_.read(packet.data(), packet.size(), &actual);
-        if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
-        if (std::chrono::steady_clock::now() >= transferDeadline) {
-            return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout);
-        }
-        FastbootResponse dataResponse;
-        if (!parseFastbootResponse(packet.data(), actual, &dataResponse) || dataResponse.status != FastbootStatus::Data ||
-            dataResponse.dataLength != length) { return fail(AdbServiceOperationError::ProtocolFailure); }
+        if (!readDownloadReady(length, transferDeadline, &remoteFailure)) { return remoteFailure; }
 
         std::array<std::uint8_t, 64 * 1024> buffer{};
         std::uint64_t offset = 0;
@@ -408,8 +440,8 @@ bool FastbootOperation::executeDownload(UniqueFd source, std::uint64_t length) n
                 if (result <= 0) { return failSource(); }
                 readCount += static_cast<std::size_t>(result);
             }
-            actual = 0;
-            io = setIoDeadline(transferDeadline)
+            std::size_t actual = 0;
+            const auto io = setIoDeadline(transferDeadline)
                 ? transport_.write(buffer.data(), count, &actual) : AdbIoStatus::Timeout;
             if (actual > count) { return fail(AdbServiceOperationError::ProtocolFailure); }
             {
@@ -456,12 +488,13 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             return true;
         };
         auto finalResponse = [this](Clock::time_point deadline, std::string* payload,
-                                    bool* remoteFailure, std::string* remoteFailurePayload) {
+                                    bool* remoteFailure, std::string* remoteFailurePayload,
+                                    std::chrono::milliseconds idleTimeout) {
             std::array<std::uint8_t, 256> packet{};
             for (std::size_t count = 0; count < 4096; ++count) {
                 const auto now = Clock::now();
                 if (now >= deadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
-                transport_.setDeadline(std::min(deadline, now + std::chrono::seconds(10)));
+                transport_.setDeadline(std::min(deadline, now + idleTimeout));
                 std::size_t actual = 0;
                 const auto io = transport_.read(packet.data(), packet.size(), &actual);
                 if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
@@ -501,7 +534,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             command.append(variable);
             const auto deadline = Clock::now() + timeout_;
             if (!writeExact(command, deadline)) { return false; }
-            if (!finalResponse(deadline, value, remoteFailure, remoteFailurePayload)) { return false; }
+            if (!finalResponse(deadline, value, remoteFailure, remoteFailurePayload, timeout_)) { return false; }
             append("(host) "); append(variable); append(": "); append(*value); append("\n");
             return true;
         };
@@ -685,6 +718,13 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
 
         const auto totalDeadline = Clock::now() + std::chrono::minutes(30);
         for (const auto& target : plan) {
+            std::uint64_t sent = 0;
+            const auto beforeFlashFailure = [&](std::string_view stage, bool reusable) {
+                append(stage, true); append(" stopped after ", true); append(std::to_string(sent), true);
+                append("/", true); append(std::to_string(length), true); append(" image bytes for ", true);
+                append(target.name, true); append(". No flash command was sent for this partition.\n", true);
+                return reusable;
+            };
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::NotStarted;
@@ -694,42 +734,53 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
                 static_cast<unsigned>(length));
             if (commandLength != 17) { return fail(AdbServiceOperationError::InvalidArgument); }
             append("[*] Sending "); append(std::to_string(length)); append(" bytes to bootloader RAM...\n");
-            if (!writeExact(std::string_view(downloadCommand, 17), totalDeadline)) { return false; }
-            std::array<std::uint8_t, 256> packet{};
-            transport_.setDeadline(std::min(totalDeadline, Clock::now() + std::chrono::seconds(10)));
-            std::size_t actual = 0;
-            auto io = transport_.read(packet.data(), packet.size(), &actual);
-            if (io != AdbIoStatus::Ok) { return fail(AdbServiceOperationError::StreamFailure, io); }
-            FastbootResponse dataResponse;
-            if (!parseFastbootResponse(packet.data(), actual, &dataResponse) || dataResponse.status != FastbootStatus::Data ||
-                dataResponse.dataLength != length) { return fail(AdbServiceOperationError::ProtocolFailure); }
+            if (!writeExact(std::string_view(downloadCommand, 17), totalDeadline)) {
+                return beforeFlashFailure("Download command", false);
+            }
+            append("[i] Waiting for bootloader DATA response...\n");
+            if (!readDownloadReady(length, totalDeadline, &remoteFailure)) {
+                return beforeFlashFailure("Waiting for DATA", remoteFailure);
+            }
+            append("[i] Bootloader accepted download; sending image data...\n");
             std::array<std::uint8_t, 64 * 1024> buffer{};
             std::uint64_t offset = 0;
             while (offset < length) {
-                if (Clock::now() >= totalDeadline) { return fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout); }
+                if (Clock::now() >= totalDeadline) {
+                    return beforeFlashFailure("Sending image data", fail(AdbServiceOperationError::Timeout, AdbIoStatus::Timeout));
+                }
                 const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), length - offset));
                 std::size_t readCount = 0;
                 while (readCount < count) {
                     const auto result = pread(source.get(), buffer.data() + readCount, count - readCount,
                         static_cast<off_t>(offset + readCount));
                     if (result < 0 && errno == EINTR) { continue; }
-                    if (result <= 0) { return fail(AdbServiceOperationError::SourceIo); }
+                    if (result <= 0) {
+                        return beforeFlashFailure("Reading image data", fail(AdbServiceOperationError::SourceIo));
+                    }
                     readCount += static_cast<std::size_t>(result);
                 }
-                actual = 0;
-                transport_.setDeadline(std::min(totalDeadline, Clock::now() + std::chrono::seconds(10)));
-                io = transport_.write(buffer.data(), count, &actual);
+                std::size_t actual = 0;
+                transport_.setDeadline(std::min(totalDeadline, Clock::now() + FastbootDataIdleTimeout));
+                const auto io = transport_.write(buffer.data(), count, &actual);
                 if (actual > count) { return fail(AdbServiceOperationError::ProtocolFailure); }
+                sent += actual;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     snapshot_.transferBytes += actual;
                 }
-                if (io != AdbIoStatus::Ok || actual != count) { return fail(AdbServiceOperationError::StreamFailure, io); }
+                if (io != AdbIoStatus::Ok || actual != count) {
+                    return beforeFlashFailure("Sending image data", fail(AdbServiceOperationError::StreamFailure, io));
+                }
                 offset += count;
             }
             value.clear();
             remoteFailure = false;
-            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr)) { return remoteFailure; }
+            append("[i] Sent "); append(std::to_string(sent)); append("/"); append(std::to_string(length));
+            append(" bytes; waiting for download OKAY...\n");
+            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, FastbootDataIdleTimeout)) {
+                return beforeFlashFailure("Waiting for download OKAY", remoteFailure);
+            }
+            append("[*] Sending image to bootloader RAM... OKAY\n");
             if (!sourceUnchanged()) {
                 append("Image changed during transfer; the partition was not flashed.\n", true);
                 return fail(AdbServiceOperationError::SourceIo);
@@ -766,7 +817,7 @@ bool FastbootOperation::executeFlash(UniqueFd source, std::uint64_t length,
             }
             value.clear();
             remoteFailure = false;
-            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr)) { return remoteFailure; }
+            if (!finalResponse(totalDeadline, &value, &remoteFailure, nullptr, FastbootFlashIdleTimeout)) { return remoteFailure; }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.fastbootCommandDelivery = FastbootCommandDelivery::OkayReceived;

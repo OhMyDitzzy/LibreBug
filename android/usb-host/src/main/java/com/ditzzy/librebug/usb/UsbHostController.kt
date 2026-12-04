@@ -565,6 +565,14 @@ class UsbHostController private constructor(private val context: Context) {
                     snapshot.error == NativeUsbSession.OPERATION_INVALID_ARGUMENT -> null
                     snapshot.error == NativeUsbSession.OPERATION_PROVIDER_IO ->
                         context.getString(R.string.usb_fastboot_flash_provider_failed)
+                    snapshot.fastbootCommandDelivery == FastbootCommandDelivery.NOT_STARTED -> when (snapshot.streamError) {
+                        NativeUsbSession.STREAM_TIMEOUT -> context.getString(R.string.usb_fastboot_flash_timeout_before_write,
+                            snapshot.transferBytes)
+                        NativeUsbSession.STREAM_DETACHED -> context.getString(R.string.usb_fastboot_flash_detached_before_write,
+                            snapshot.transferBytes)
+                        else -> context.getString(R.string.usb_fastboot_flash_failed_before_write,
+                            snapshot.error, snapshot.streamError, snapshot.transferBytes)
+                    }
                     snapshot.streamError == NativeUsbSession.STREAM_TIMEOUT -> context.getString(R.string.usb_fastboot_flash_timeout)
                     snapshot.streamError == NativeUsbSession.STREAM_DETACHED -> context.getString(R.string.usb_fastboot_flash_detached)
                     else -> context.getString(R.string.usb_fastboot_flash_failed,

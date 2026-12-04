@@ -76,6 +76,10 @@ public:
     int waitReadCall = -1;
     int failReadCall = -1;
     AdbIoStatus readStatusAt = AdbIoStatus::Detached;
+    int failWriteCall = -1;
+    std::size_t failedWriteLength = 0;
+    std::vector<std::chrono::milliseconds> minimumReadTimeouts;
+    std::vector<std::chrono::milliseconds> minimumWriteTimeouts;
     bool repeatInfo = false;
     bool lateReply = false;
     void setDeadline(Clock::time_point deadline) noexcept override { deadline_ = deadline; }
@@ -83,6 +87,16 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         writes_.emplace_back(reinterpret_cast<const char*>(data), size);
         const auto call = writeCount_++;
+        if (static_cast<std::size_t>(call) < minimumWriteTimeouts.size() &&
+            deadline_ - Clock::now() < minimumWriteTimeouts[call]) {
+            *actual = 0;
+            return AdbIoStatus::Timeout;
+        }
+        if (static_cast<int>(call) == failWriteCall) {
+            CHECK(failedWriteLength <= size);
+            *actual = failedWriteLength;
+            return AdbIoStatus::Timeout;
+        }
         *actual = shortWrite || static_cast<int>(call) == shortWriteCall_ ? size - 1 : size;
         return writeStatus;
     }
@@ -92,6 +106,11 @@ public:
         const auto call = readCount_++;
         reading_ = true;
         changed_.notify_all();
+        if (static_cast<std::size_t>(call) < minimumReadTimeouts.size() &&
+            deadline_ - Clock::now() < minimumReadTimeouts[call]) {
+            *actual = 0;
+            return AdbIoStatus::Timeout;
+        }
         if (waitUntilDeadline || static_cast<int>(call) == waitReadCall) {
             changed_.wait_until(lock, deadline_, [this] { return cancelled_; });
             *actual = 0;
@@ -443,7 +462,7 @@ void checkFastbootDownloadStreamsAndKeepsItsSession() {
     {
         ScriptTransport transport;
         transport.replies = {"INFOcapacity", std::string(fastboot_fixture::MaxDownloadSizeReply),
-            std::string(fastboot_fixture::DownloadDataFiveBytes), "INFOwriting",
+            "INFOpreparing", "TEXTallocating\n", std::string(fastboot_fixture::DownloadDataFiveBytes), "INFOwriting",
             std::string(fastboot_fixture::DownloadOkayReply)};
         auto source = imageFile("image");
         const int sourceFd = source.get();
@@ -774,6 +793,104 @@ void checkFastbootPartitionSizePreflight() {
         CHECK(!transport.cancelled());
     }
 }
+
+void checkFastbootFlashTransferTimeouts() {
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x20000", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x20000",
+            "INFOpreparing", "TEXTallocating\n", "DATA00010005", "OKAY", "INFOwriting", "OKAY"};
+        // Model devices that need more than 10 seconds, without sleeping in CI.
+        transport.minimumReadTimeouts.resize(11);
+        for (std::size_t call = 5; call <= 8; ++call) {
+            transport.minimumReadTimeouts[call] = std::chrono::seconds(15);
+        }
+        transport.minimumReadTimeouts[9] = std::chrono::seconds(60);
+        transport.minimumReadTimeouts[10] = std::chrono::seconds(60);
+        transport.minimumWriteTimeouts.resize(8);
+        transport.minimumWriteTimeouts[6] = std::chrono::seconds(15);
+        transport.minimumWriteTimeouts[7] = std::chrono::seconds(15);
+        const std::string image(65541, 'x');
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile(image), "vendor_boot", FastbootSlotPolicy::Current));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(true));
+        waitForFlashConfirmation(operation, true);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Complete && result.error == AdbServiceOperationError::None);
+        CHECK(result.transferBytes == image.size() && result.fastbootCommandDelivery == FastbootCommandDelivery::OkayReceived);
+        CHECK(result.stderrBytes.empty());
+        CHECK(output(result.stdoutBytes).find("Sent 65541/65541 bytes; waiting for download OKAY") != std::string::npos);
+        CHECK(transport.writes() == (std::vector<std::string>{"getvar:max-download-size", "getvar:has-slot:vendor_boot",
+            "getvar:current-slot", "getvar:is-logical:vendor_boot_a", "getvar:partition-size:vendor_boot_a",
+            "download:00010005", image.substr(0, 65536), image.substr(65536), "flash:vendor_boot_a"}));
+    }
+
+    for (const int failReadCall : {5, 6, 7}) {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100", "DATA00000005", "OKAY", "OKAY"};
+        transport.failReadCall = failReadCall;
+        transport.readStatusAt = AdbIoStatus::Timeout;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "vendor_boot", FastbootSlotPolicy::Current));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(true));
+        if (failReadCall == 7) {
+            waitForFlashConfirmation(operation, true);
+            CHECK(operation.confirmFlash(true));
+        }
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Timeout);
+        CHECK(result.transferBytes == (failReadCall == 5 ? 0ULL : 5ULL));
+        CHECK(result.fastbootCommandDelivery == (failReadCall == 7
+            ? FastbootCommandDelivery::Sent : FastbootCommandDelivery::NotStarted));
+        const auto writes = transport.writes();
+        CHECK(writes.size() == static_cast<std::size_t>(failReadCall + 1));
+        if (failReadCall < 7) {
+            const auto diagnostic = output(result.stderrBytes);
+            CHECK(diagnostic.find(failReadCall == 5 ? "Waiting for DATA stopped after 0/5" :
+                "Waiting for download OKAY stopped after 5/5") != std::string::npos);
+            CHECK(diagnostic.find("No flash command was sent for this partition") != std::string::npos);
+        } else {
+            CHECK(writes.back() == "flash:vendor_boot_a");
+            CHECK(output(result.stdoutBytes).find("Flashing vendor_boot_a... OKAY") == std::string::npos);
+        }
+        CHECK(transport.cancelled() && !operation.submitReboot(FastbootRebootTarget::System));
+        CHECK(transport.writes() == writes);
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100", "DATA00000005"};
+        transport.failWriteCall = 6;
+        transport.failedWriteLength = 2;
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "vendor_boot", FastbootSlotPolicy::Current));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.streamError == AdbStreamError::Timeout);
+        CHECK(result.transferBytes == 2 && result.fastbootCommandDelivery == FastbootCommandDelivery::NotStarted);
+        CHECK(output(result.stderrBytes).find("Sending image data stopped after 2/5") != std::string::npos);
+        CHECK(transport.writes().size() == 7 && transport.cancelled());
+        CHECK(!operation.submitReboot(FastbootRebootTarget::System));
+        CHECK(transport.writes().size() == 7);
+    }
+
+    {
+        ScriptTransport transport;
+        transport.replies = {"OKAY0x100", "OKAYyes", "OKAYa", "OKAYno", "OKAY0x100", "FAILdownload rejected"};
+        FastbootOperation operation(transport);
+        CHECK(operation.submitFlash(imageFile("image"), "vendor_boot", FastbootSlotPolicy::Current));
+        waitForFlashConfirmation(operation);
+        CHECK(operation.confirmFlash(true));
+        const auto result = terminal(operation);
+        CHECK(result.status == AdbServiceOperationStatus::Failed && result.error == AdbServiceOperationError::RemoteFailure);
+        CHECK(result.transferBytes == 0 && result.fastbootCommandDelivery == FastbootCommandDelivery::NotStarted);
+        CHECK(output(result.stderrBytes).find("FAIL download rejected") != std::string::npos);
+        CHECK(transport.writes().size() == 6 && !transport.cancelled());
+    }
+}
 }
 
 int main() {
@@ -787,5 +904,6 @@ int main() {
     checkFastbootDownloadSourceBounds();
     checkFastbootRawFlashPreflightAndConfirmation();
     checkFastbootPartitionSizePreflight();
+    checkFastbootFlashTransferTimeouts();
     std::cout << "Fastboot protocol, getvar, reboot, download and raw flash tests passed\n";
 }

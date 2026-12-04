@@ -44,6 +44,8 @@ public:
     void join() noexcept;
     AdbServiceOperationSnapshot snapshot() const;
 private:
+    bool readDownloadReady(std::uint64_t length, std::chrono::steady_clock::time_point deadline,
+                           bool* remoteFailure) noexcept;
     void run() noexcept;
     bool execute(const std::string& command, bool reboot) noexcept;
     bool executeDownload(UniqueFd source, std::uint64_t length) noexcept;
